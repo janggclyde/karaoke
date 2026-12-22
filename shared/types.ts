@@ -17,6 +17,27 @@ export const SONG_CATEGORIES: SongCategory[] = [
 
 export type SongSourceType = 'youtube' | 'local';
 
+export type LyricVoice = 'M' | 'F' | 'D';
+
+export interface LyricLine {
+  timeMs: number;
+  endTimeMs: number;
+  text: string;
+  voice: LyricVoice;
+}
+
+export type LyricsSource = 'custom' | 'lrclib' | 'none';
+
+export interface SongLyricsRecord {
+  songId: number;
+  lrcText: string | null;
+  offsetMs: number;
+  source: LyricsSource;
+  trackDurationSec?: number | null;
+}
+
+export type SongDisplayMode = 'auto' | 'scenic' | 'video';
+
 export interface Song {
   id: number;
   code: string; // 5-digit Platinum-style code e.g. "10001"
@@ -28,6 +49,7 @@ export interface Song {
   localPath: string | null;
   durationSec: number | null;
   playCount: number;
+  hasCustomLyrics?: boolean;
 }
 
 export interface QueueItem {
@@ -123,6 +145,9 @@ export interface KaraokeState {
   totalSongs: number;
   hallOfFame: HallOfFameEntry[];
   backgrounds: string[];
+  customBackdropUrls: string[];
+  displayMode: SongDisplayMode;
+  activeLyrics: SongLyricsRecord | null;
   playbackCommandSeq: number;
   lastPlaybackCommand: 'play' | 'pause' | 'replay' | null;
   songStartedAt: number | null;

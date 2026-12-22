@@ -157,6 +157,25 @@ export async function isYouTubeEmbeddableViaOEmbed(youtubeId: string): Promise<b
   }
 }
 
+// Clean studio karaoke channels with minimal/zero spoken intros or channel bumpers
+const CLEAN_NO_INTRO_CHANNELS =
+  /\b(karafun|zoom karaoke|stingray karaoke|sing2piano|pianonest|karaoke version|acoustic karaoke|sing king|coversph|cc karaoke|atomic karaoke|higher key|lower key|studio instrumental|backing track)\b/i;
+
+const INTRO_OR_CLUTTER_TITLE =
+  /\b(with intro|spoken intro|extended intro|talking|commentary|live performance|live concert|reaction|tutorial|how to sing|medley|nonstop|non-stop|compilation|mashup|1 hour|2 hours|full album|shorts|#shorts|podcast|interview|behind the scenes)\b/i;
+
+function scoreCleanNoIntroCandidate(title: string, channel: string, durationSec: number): number {
+  let score = 0;
+  if (INTRO_OR_CLUTTER_TITLE.test(title)) score -= 200;
+  if (CLEAN_NO_INTRO_CHANNELS.test(channel)) score += 60;
+  if (/karafun|zoom karaoke|stingray|karaoke version/i.test(channel)) score += 35;
+  if (/\b(karaoke|instrumental|backing track|minus one)\b/i.test(title)) score += 25;
+  if (/\b(no vocals|no guide|no intro|studio)\b/i.test(title)) score += 20;
+  if (/\b(with vocals|guide melody|with guide|sing along with vocals)\b/i.test(title)) score -= 30;
+  if (durationSec >= 120 && durationSec <= 380) score += 15;
+  return score;
+}
+
 export async function searchYouTubeKaraoke(
   query: string,
   limit = 15
@@ -167,7 +186,18 @@ export async function searchYouTubeKaraoke(
 
   const res = await yts(q);
   const videos = (res.videos ?? [])
-    .filter((v) => v.videoId && v.seconds >= 60 && v.seconds <= 600)
+    .filter(
+      (v) =>
+        v.videoId &&
+        v.seconds >= 60 &&
+        v.seconds <= 540 &&
+        !INTRO_OR_CLUTTER_TITLE.test(v.title)
+    )
+    .sort(
+      (a, b) =>
+        scoreCleanNoIntroCandidate(b.title, b.author?.name ?? '', b.seconds ?? 0) -
+        scoreCleanNoIntroCandidate(a.title, a.author?.name ?? '', a.seconds ?? 0)
+    )
     .slice(0, limit);
 
   return videos.map((v) => ({

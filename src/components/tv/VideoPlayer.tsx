@@ -28,6 +28,8 @@ interface YTPlayerInstance {
   setVolume: (vol: number) => void;
   mute: () => void;
   unMute: () => void;
+  getCurrentTime: () => number;
+  getPlayerState: () => number;
   destroy: () => void;
 }
 
@@ -57,6 +59,7 @@ interface VideoPlayerProps {
   lastPlaybackCommand: 'play' | 'pause' | 'replay' | null;
   onEnded: () => void;
   onYouTubeError: (songId: number, youtubeId: string, errorCode: number) => void;
+  onTimeUpdate?: (timeMs: number) => void;
 }
 
 export function VideoPlayer({
@@ -68,16 +71,19 @@ export function VideoPlayer({
   lastPlaybackCommand,
   onEnded,
   onYouTubeError,
+  onTimeUpdate,
 }: VideoPlayerProps) {
   const ytContainerRef = useRef<HTMLDivElement | null>(null);
   const ytPlayerRef = useRef<YTPlayerInstance | null>(null);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const onEndedRef = useRef(onEnded);
   const onYtErrorRef = useRef(onYouTubeError);
+  const onTimeUpdateRef = useRef(onTimeUpdate);
   const lastSeqRef = useRef(playbackCommandSeq);
 
   onEndedRef.current = onEnded;
   onYtErrorRef.current = onYouTubeError;
+  onTimeUpdateRef.current = onTimeUpdate;
 
   const isYouTube = item.song.sourceType === 'youtube';
   const youtubeId = item.song.youtubeId;
@@ -206,6 +212,48 @@ export function VideoPlayer({
       localVideoRef.current.play().catch(() => {});
     }
   }, [playbackCommandSeq, lastPlaybackCommand, isYouTube]);
+
+  // 60fps interpolated playback timestamp loop for buttery Platinum sweeping lyrics
+  useEffect(() => {
+    let rafId = 0;
+    let lastAnchorMs = 0;
+    let lastPerfMs = performance.now();
+    let lastPollPerf = 0;
+
+    const tick = (now: number) => {
+      if (isYouTube) {
+        const p = ytPlayerRef.current;
+        if (p && typeof p.getCurrentTime === 'function') {
+          const playing =
+            !paused &&
+            typeof p.getPlayerState === 'function' &&
+            p.getPlayerState() === window.YT?.PlayerState.PLAYING;
+
+          if (now - lastPollPerf >= 180) {
+            lastPollPerf = now;
+            try {
+              const ytMs = (p.getCurrentTime() || 0) * 1000;
+              lastAnchorMs = ytMs;
+              lastPerfMs = now;
+            } catch {
+              // ignore while player initializing
+            }
+          }
+          const smoothMs = playing ? lastAnchorMs + (now - lastPerfMs) : lastAnchorMs;
+          onTimeUpdateRef.current?.(Math.max(0, smoothMs));
+        }
+      } else {
+        const v = localVideoRef.current;
+        if (v) {
+          onTimeUpdateRef.current?.((v.currentTime || 0) * 1000);
+        }
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [isYouTube, paused, item.queueId]);
 
   return (
     <div className="fixed inset-0 bg-black overflow-hidden">

@@ -8,6 +8,8 @@ import type {
   ScoreTier,
   Song,
   SongCategory,
+  SongDisplayMode,
+  SongLyricsRecord,
   SoundboardClip,
   TvToast,
   VoiceClip,
@@ -20,6 +22,12 @@ import {
   writeLocalOverlay,
   type CustomCatalogOverlay,
 } from './catalogStore';
+import {
+  deleteCloudLyrics,
+  getLocalCachedLyrics,
+  resolveCloudLyricsForSong,
+  saveCloudLyrics,
+} from './lyricsStore';
 
 const DIGIT_LOCK_MS = 5000;
 const INTRO_DURATION_MS = 3200;
@@ -217,6 +225,15 @@ export class CloudTvEngine {
 
     const remoteUrl = `${window.location.origin}/remote?room=${encodeURIComponent(roomCode)}`;
 
+    const savedCustomBgs = (() => {
+      try {
+        const arr = JSON.parse(localStorage.getItem('videoke_custom_bgs') || '[]');
+        return Array.isArray(arr) ? arr.filter((u): u is string => typeof u === 'string') : [];
+      } catch {
+        return [];
+      }
+    })();
+
     this.state = {
       phase: 'idle',
       currentItem: null,
@@ -235,6 +252,9 @@ export class CloudTvEngine {
       totalSongs: 0,
       hallOfFame: loadHof(),
       backgrounds: [],
+      customBackdropUrls: savedCustomBgs,
+      displayMode: (localStorage.getItem('videoke_display_mode') as SongDisplayMode) || 'auto',
+      activeLyrics: null,
       playbackCommandSeq: 0,
       lastPlaybackCommand: null,
       songStartedAt: null,
@@ -287,6 +307,11 @@ export class CloudTvEngine {
         'host:toggle-mic-scoring',
         'host:sfx',
         'host:reset-hof',
+        'host:set-display-mode',
+        'host:cycle-display-mode',
+        'host:nudge-lyrics-offset',
+        'host:set-custom-backdrops',
+        'host:cloud-save-lyrics',
         'host:cloud-add-songs',
         'host:cloud-update-song',
         'host:cloud-delete-song',
@@ -501,6 +526,99 @@ export class CloudTvEngine {
         saveHof([]);
         this.broadcastState();
         break;
+      case 'host:set-display-mode':
+        if (typeof p.mode === 'string') {
+          this.state.displayMode = p.mode as SongDisplayMode;
+          localStorage.setItem('videoke_display_mode', this.state.displayMode);
+          this.emitToast({
+            type: 'info',
+            title:
+              this.state.displayMode === 'video'
+                ? 'DISPLAY: YOUTUBE VIDEO'
+                : 'DISPLAY: CLASSIC SCENIC LYRICS',
+          });
+          this.broadcastState();
+        }
+        break;
+      case 'host:cycle-display-mode': {
+        const nextMode: SongDisplayMode = this.state.displayMode === 'video' ? 'auto' : 'video';
+        this.state.displayMode = nextMode;
+        localStorage.setItem('videoke_display_mode', nextMode);
+        this.emitToast({
+          type: 'info',
+          title:
+            nextMode === 'video'
+              ? 'DISPLAY: YOUTUBE VIDEO'
+              : 'DISPLAY: CLASSIC SCENIC LYRICS',
+        });
+        this.broadcastState();
+        break;
+      }
+      case 'host:nudge-lyrics-offset': {
+        if (this.state.currentItem && typeof p.deltaMs === 'number') {
+          const songId = this.state.currentItem.song.id;
+          const cur = this.state.activeLyrics ?? getLocalCachedLyrics(songId);
+          const nextOffset = Math.max(-30000, Math.min(30000, (cur?.offsetMs ?? 0) + p.deltaMs));
+          const updated: SongLyricsRecord = {
+            songId,
+            lrcText: cur?.lrcText ?? null,
+            offsetMs: nextOffset,
+            source: cur?.source ?? 'none',
+            trackDurationSec: cur?.trackDurationSec ?? null,
+          };
+          this.state.activeLyrics = updated;
+          void saveCloudLyrics(updated);
+          const label = `${nextOffset >= 0 ? '+' : ''}${(nextOffset / 1000).toFixed(1)}s`;
+          this.emitToast({
+            type: 'info',
+            title: `LYRICS SYNC: ${label}`,
+            subtitle: 'Saved for this song',
+          });
+          this.broadcastState();
+        }
+        break;
+      }
+      case 'host:set-custom-backdrops': {
+        if (Array.isArray(p.urls)) {
+          const clean = (p.urls as unknown[])
+            .map((u) => String(u).trim())
+            .filter((u) => /^https?:\/\//i.test(u))
+            .slice(0, 20);
+          this.state.customBackdropUrls = clean;
+          localStorage.setItem('videoke_custom_bgs', JSON.stringify(clean));
+          this.broadcastState();
+        }
+        break;
+      }
+      case 'host:cloud-save-lyrics': {
+        const songId = Number(p.songId);
+        if (!songId) break;
+        const lrcText = typeof p.lrcText === 'string' && p.lrcText.trim() ? p.lrcText.trim() : null;
+        const offsetMs = typeof p.offsetMs === 'number' ? p.offsetMs : 0;
+        const reset = Boolean(p.reset);
+
+        if (reset) {
+          void deleteCloudLyrics(songId);
+          if (this.state.currentItem?.song.id === songId) {
+            this.state.activeLyrics = null;
+            this.broadcastState();
+            void this.resolveLyricsCloud(this.state.currentItem.song, this.state.currentItem.queueId);
+          }
+        } else {
+          const rec: SongLyricsRecord = {
+            songId,
+            lrcText,
+            offsetMs,
+            source: lrcText ? 'custom' : 'none',
+          };
+          void saveCloudLyrics(rec);
+          if (this.state.currentItem?.song.id === songId) {
+            this.state.activeLyrics = rec;
+            this.broadcastState();
+          }
+        }
+        break;
+      }
       case 'host:cloud-add-songs': {
         const items = Array.isArray(p.items)
           ? (p.items as Array<{
@@ -718,6 +836,7 @@ export class CloudTvEngine {
     const next = this.state.queue.shift() ?? null;
     if (!next) {
       this.state.currentItem = null;
+      this.state.activeLyrics = null;
       this.state.phase = 'idle';
       this.state.songStartedAt = null;
       this.broadcastState();
@@ -728,9 +847,13 @@ export class CloudTvEngine {
     next.song = fresh;
     this.state.currentItem = next;
     this.state.lastScore = null;
+    this.state.activeLyrics = getLocalCachedLyrics(fresh.id);
     this.state.phase = 'intro';
     this.state.songStartedAt = Date.now();
     this.broadcastState();
+
+    // Auto-resolve from Supabase PG / LRCLIB if not locally cached yet
+    void this.resolveLyricsCloud(fresh, next.queueId);
 
     this.introTimer = window.setTimeout(() => {
       if (this.state.currentItem?.queueId === next.queueId && this.state.phase === 'intro') {
@@ -739,6 +862,18 @@ export class CloudTvEngine {
         this.broadcastState();
       }
     }, INTRO_DURATION_MS);
+  }
+
+  private async resolveLyricsCloud(song: Song, queueId: string): Promise<void> {
+    try {
+      const rec = await resolveCloudLyricsForSong(song);
+      if (this.state.currentItem?.queueId === queueId) {
+        this.state.activeLyrics = rec;
+        this.broadcastState();
+      }
+    } catch {
+      // fallback to original YouTube video
+    }
   }
 
   private finishCurrentSong(micEnergy?: number | null): void {

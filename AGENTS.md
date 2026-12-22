@@ -1,0 +1,40 @@
+# AGENTS.md — Platinum Fam Videoke
+
+Classic 2000s Platinum / Megapro Filipino Karaoke web app with dual **Local Wi-Fi PC** + **Vercel/Supabase Cloud** runtime.
+
+## Quick Commands
+- `pnpm dev` — Run Express server (`:3456`) + Vite dev server (`:5173`) concurrently
+- `pnpm build` — Build frontend bundle into `dist/` (copies `public/catalog.json` & `public/audio/*.wav`)
+- `pnpm start` — Run production Express + Socket.IO server on port `3456` (serves `dist/` + local MP4s)
+- `pnpm typecheck` — Strict TypeScript check across `src`, `shared`, `server`, `scripts`, `api`
+- `pnpm harvest` — Harvest real YouTube karaoke channels into `data/karaoke.db`
+- `pnpm export-catalog` — Export SQLite YouTube songs to compact `public/catalog.json` for Vercel
+- `start-karaoke.bat` — Windows 1-click launcher (starts `:3456` and opens `/tv` & `/host`)
+
+## Architecture Map
+- `shared/types.ts` — Shared domain types (`Song`, `QueueItem`, `KaraokeState`, `LyricLine`, etc.)
+- `shared/lrc.ts` — LRC / Enhanced-LRC parser (`[mm:ss.xx]`, `[M]`/`[F]`/`[D]` duet tags) & serializer
+- `server/` — Local PC backend (Node v24 built-in `node:sqlite`, Express 5, Socket.IO, no native addons):
+  - `server/index.ts` — Port `3456` (avoid `3000`), REST APIs, `/media/*` Range streaming, Socket.IO
+  - `server/db.ts` — `data/karaoke.db` (WAL mode, 5-digit codes: `10xxx` OPM, `20xxx` OPM Rock, `30xxx` English Classics, `40xxx` Pop/Duets, `50xxx` 80s/90s, `90xxx` Local MP4)
+  - `server/state.ts` — Authoritative local engine (queue, 5s digit-entry voiceover lock, scoring, auto-heal)
+  - `server/youtube.ts` — `yt-search` wrapper, clean no-intro karaoke ranking, title/artist cleaner, auto-heal
+  - `server/lyrics.ts` — Free LRCLIB synced `.lrc` fetcher & scorer (no API key)
+  - `server/localScanner.ts` — Watches `songs/` (`90xxx` offline MP4s) & `backgrounds/`
+- `api/` — Vercel Serverless Functions (`/api/youtube-search`, `/api/youtube-info`, `/api/youtube-playlist`, `/api/youtube-heal`, `/api/lyrics`)
+- `src/` — React 19 + Vite 6 + Tailwind v4 SPA (`/` Home, `/tv` TV Player, `/remote` Mobile QR Songbook+Keypad, `/host` Host Dashboard):
+  - `src/lib/socket.ts` — Unified `KaraokeTransport` switching automatically between Local Socket.IO and Vercel/Supabase Realtime Broadcast
+  - `src/lib/cloudEngine.ts` — Browser-hosted TV room engine for Vercel (`SUPABASE_URL`, `SUPABASE_ANON_KEY`, zero SQL required; optional `supabase/schema.sql`)
+  - `src/lib/soundEngine.ts` — Preloaded `/audio/*.wav` Platinum female digit voiceover queue, Web Audio SFX (fanfare, applause, cheer, drumroll, airhorn, lounge BGM), optional PC mic meter
+  - `src/lib/catalogStore.ts` — Compact `/catalog.json` decoder + custom song/lyrics overlay
+  - `src/components/tv/` — `VideoPlayer` (YouTube IFrame + HTML5 `<video>`), `ScenicBackdrop`, `PlatinumLyricsOverlay`, `TvIdleScreen`, `TvOsdOverlay`, `TvScoreScreen`, `TvHostDrawer`
+  - `src/components/remote/` — Read-only virtualized `SongbookList` + docked tactile `NumberKeypad` (strictly Reserve-only, live TV digit voiceover)
+  - `src/components/host/` — `PlaybackPanel`, `QueuePanel`, `SoundboardPanel`, `SongManagerPanel`, `LyricsStudioModal`
+
+## Important Conventions & Gotchas
+- **Env vars**: Use `SUPABASE_URL` and `SUPABASE_ANON_KEY` (NO `VITE_` prefix). `vite.config.ts` injects ONLY those two public keys via `define` so server secrets can never leak.
+- **No-intro YouTube sourcing**: Prefer clean studio karaoke channels (KaraFun, Zoom Karaoke, Stingray, Karaoke Version, Sing2Piano, etc.) and reject intro/talking/live/compilation videos.
+- **Classic Platinum Scenic Mode**: When synced lyrics exist (custom or LRCLIB), scenic backdrops cover the YouTube video while YouTube plays audio underneath; if no synced lyrics exist, automatically reveals the original YouTube karaoke video. Press `[V]` on `/tv` to override anytime; `[` / `]` nudges lyric offset ±0.5s.
+- **Express 5 catch-all**: Uses `/{*splat}` (not `*`).
+- **Windows shell**: PowerShell 5.1 (no `&&`; use `;` + `$LASTEXITCODE`). Built-in `node:sqlite` requires Node 22.5+/24+.
+- **pnpm 12**: `pnpm-workspace.yaml` has `allowBuilds: { esbuild: true }`.

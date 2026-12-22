@@ -31,7 +31,7 @@ export function HomePage() {
           <p className="text-slate-300 text-base sm:text-lg">
             Classic Filipino Karaoke •{' '}
             <span className="text-lime-300 font-bold">
-              {state ? state.totalSongs.toLocaleString() : '5,104'} songs
+              {state ? state.totalSongs.toLocaleString() : '6,154'} songs
             </span>{' '}
             ready {cloudMode ? `in Cloud Room ${roomCode}` : 'on your home Wi-Fi'}
           </p>
