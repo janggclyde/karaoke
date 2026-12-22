@@ -63,8 +63,8 @@ export function HostPage() {
             </p>
             {!hasSupabase && (
               <div className="bg-amber-950/90 border border-amber-400/70 rounded-xl p-3 text-amber-100">
-                Add <code className="text-yellow-300">VITE_SUPABASE_URL</code> and{' '}
-                <code className="text-yellow-300">VITE_SUPABASE_ANON_KEY</code> in Vercel
+                Add <code className="text-yellow-300">SUPABASE_URL</code> and{' '}
+                <code className="text-yellow-300">SUPABASE_ANON_KEY</code> in Vercel
                 Environment Variables to sync across separate devices.
               </div>
             )}

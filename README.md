@@ -33,8 +33,8 @@ Then open:
 Works over any Wi-Fi or mobile data with all 5,104 YouTube karaoke songs bundled in `public/catalog.json` — **zero SQL tables needed**:
 1. Create a free project at [supabase.com](https://supabase.com) and copy your **Project URL** and **Anon Public Key** (*Project Settings → API*).
 2. In your Vercel project → **Settings → Environment Variables**, add:
-   - `VITE_SUPABASE_URL`
-   - `VITE_SUPABASE_ANON_KEY`
+   - `SUPABASE_URL`
+   - `SUPABASE_ANON_KEY`
 3. Redeploy on Vercel. Open `/tv` on your TV (it creates a 4-letter Room Code & QR), then let family members scan the QR from any phone!
 
 ## TV Keyboard Shortcuts

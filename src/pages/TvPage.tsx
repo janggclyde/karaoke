@@ -251,8 +251,8 @@ export function TvPage() {
       {cloudMode && !hasSupabase && (
         <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 bg-amber-950/95 border border-amber-400 text-amber-100 px-4 py-2 rounded-xl text-xs font-semibold shadow-2xl max-w-xl text-center">
           Cloud Setup Needed for Phone QR Sync: Add{' '}
-          <code className="text-yellow-300">VITE_SUPABASE_URL</code> and{' '}
-          <code className="text-yellow-300">VITE_SUPABASE_ANON_KEY</code> in Vercel Project
+          <code className="text-yellow-300">SUPABASE_URL</code> and{' '}
+          <code className="text-yellow-300">SUPABASE_ANON_KEY</code> in Vercel Project
           Settings → Environment Variables, then redeploy.
         </div>
       )}

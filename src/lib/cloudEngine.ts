@@ -27,9 +27,8 @@ const SCORE_DURATION_MS = 7800;
 const HOF_KEY = 'videoke_cloud_hof_v1';
 const ROOM_STORAGE_KEY = 'videoke_cloud_room_code';
 
-export const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() ?? '';
-export const SUPABASE_ANON_KEY =
-  (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() ?? '';
+export const SUPABASE_URL = (import.meta.env.SUPABASE_URL ?? '').trim();
+export const SUPABASE_ANON_KEY = (import.meta.env.SUPABASE_ANON_KEY ?? '').trim();
 
 export const HAS_SUPABASE = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
 

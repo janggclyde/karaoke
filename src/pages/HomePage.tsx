@@ -44,8 +44,8 @@ export function HomePage() {
             </div>
             <p>
               In Vercel → Project Settings → Environment Variables, add{' '}
-              <code className="text-yellow-300 font-bold">VITE_SUPABASE_URL</code> and{' '}
-              <code className="text-yellow-300 font-bold">VITE_SUPABASE_ANON_KEY</code> from any
+              <code className="text-yellow-300 font-bold">SUPABASE_URL</code> and{' '}
+              <code className="text-yellow-300 font-bold">SUPABASE_ANON_KEY</code> from any
               free Supabase project, then Redeploy. No SQL tables needed!
             </p>
           </div>
