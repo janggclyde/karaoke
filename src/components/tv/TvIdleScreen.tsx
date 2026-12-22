@@ -1,0 +1,275 @@
+import { useEffect, useState } from 'react';
+import { Crown, Disc3, Music2, Smartphone, Trophy } from 'lucide-react';
+import type { KaraokeState, Song } from '../../../shared/types';
+
+interface TvIdleScreenProps {
+  state: KaraokeState;
+}
+
+export function TvIdleScreen({ state }: TvIdleScreenProps) {
+  const [marqueeSongs, setMarqueeSongs] = useState<Song[]>([]);
+  const [bgIndex, setBgIndex] = useState(0);
+  const [clock, setClock] = useState(() =>
+    new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  );
+
+  useEffect(() => {
+    fetch('/api/songs/marquee')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { songs?: Song[] } | null) => {
+        if (d?.songs) setMarqueeSongs(d.songs);
+      })
+      .catch(() => {});
+  }, [state.totalSongs]);
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setClock(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+    }, 15000);
+    return () => clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    if (state.backgrounds.length <= 1) return;
+    const id = window.setInterval(() => {
+      setBgIndex((i) => (i + 1) % state.backgrounds.length);
+    }, 18000);
+    return () => clearInterval(id);
+  }, [state.backgrounds.length]);
+
+  const currentBg = state.backgrounds[bgIndex];
+  const isBgVideo = currentBg ? /\.(mp4|webm)$/i.test(currentBg) : false;
+  const qrSrc = `/api/qr?url=${encodeURIComponent(state.remoteUrl)}`;
+
+  return (
+    <div className="fixed inset-0 overflow-hidden select-none">
+      {/* Classic Scenic Backdrop (custom backgrounds/ media or animated Filipino sunset) */}
+      {currentBg ? (
+        isBgVideo ? (
+          <video
+            key={currentBg}
+            src={currentBg}
+            autoPlay
+            loop
+            muted
+            playsInline
+            className="absolute inset-0 w-full h-full object-cover brightness-75"
+          />
+        ) : (
+          <img
+            src={currentBg}
+            alt="Scenic videoke backdrop"
+            className="absolute inset-0 w-full h-full object-cover brightness-75 transition-opacity duration-1000"
+          />
+        )
+      ) : (
+        <div className="absolute inset-0 classic-scenic-bg">
+          {/* Classic stylized tropical horizon & ocean shimmer */}
+          <div className="absolute inset-x-0 bottom-0 h-[42%] bg-gradient-to-t from-[#030b24] via-[#091c4a]/80 to-transparent" />
+          <div
+            className="absolute left-1/2 -translate-x-1/2 bottom-[36%] w-72 h-72 rounded-full opacity-55 blur-2xl"
+            style={{
+              background:
+                'radial-gradient(circle, #fde047 0%, #fb923c 45%, rgba(234,88,12,0) 75%)',
+            }}
+          />
+          {/* Retro twinkling stars in upper sky */}
+          <div
+            className="absolute inset-x-0 top-0 h-[45%] opacity-45"
+            style={{
+              backgroundImage:
+                'radial-gradient(2px 2px at 12% 24%, #fff, transparent), radial-gradient(2px 2px at 28% 12%, #fef08a, transparent), radial-gradient(2px 2px at 45% 32%, #fff, transparent), radial-gradient(2px 2px at 67% 18%, #bae6fd, transparent), radial-gradient(2px 2px at 84% 28%, #fff, transparent), radial-gradient(2px 2px at 92% 10%, #fde047, transparent)',
+            }}
+          />
+        </div>
+      )}
+
+      {/* Subtle dark gradient & classic CRT scanline sheen */}
+      <div className="absolute inset-0 bg-gradient-to-b from-black/55 via-black/25 to-black/75" />
+      <div className="absolute inset-0 tv-scanlines" />
+
+      {/* Main Content Layout */}
+      <div className="relative z-10 h-full flex flex-col justify-between px-8 pt-6 pb-4">
+        {/* Top Retro Brand Strip */}
+        <div className="flex items-center justify-between gap-4">
+          <div className="flex items-center gap-4">
+            <div className="w-14 h-14 rounded-xl bg-gradient-to-br from-yellow-300 via-amber-400 to-orange-600 p-[2px] shadow-[0_0_24px_rgba(250,204,21,0.45)]">
+              <div className="w-full h-full rounded-[10px] bg-slate-950 flex items-center justify-center">
+                <Disc3 className="w-8 h-8 text-yellow-300 animate-[spin_6s_linear_infinite]" />
+              </div>
+            </div>
+            <div>
+              <div className="font-osd text-3xl md:text-4xl font-bold tracking-wider text-yellow-300 osd-shadow">
+                PLATINUM FAM VIDEOKE
+              </div>
+              <div className="font-osd text-sm md:text-base tracking-widest text-lime-300 osd-shadow uppercase">
+                ★ {state.totalSongs.toLocaleString()} SONGS READY • CLASSIC FILIPINO KARAOKE ★
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-4">
+            {state.idleBgmEnabled && (
+              <div className="px-3 py-1 rounded-full bg-emerald-950/80 border border-emerald-400/50 text-emerald-300 font-osd text-sm tracking-wider flex items-center gap-1.5">
+                <Music2 className="w-4 h-4 animate-pulse" />
+                LOUNGE BGM ON
+              </div>
+            )}
+            <div className="font-lcd text-2xl font-bold text-cyan-200 osd-shadow bg-black/45 px-4 py-1.5 rounded-lg border border-cyan-400/30">
+              {clock}
+            </div>
+          </div>
+        </div>
+
+        {/* Middle Hero Grid: Left Instructions + Hall of Fame | Right Prominent QR */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center my-auto py-4">
+          {/* Left Side: Classic Attract Prompt + Tonight's Hall of Fame */}
+          <div className="lg:col-span-7 flex flex-col gap-5">
+            <div className="bg-black/55 backdrop-blur-sm border-2 border-yellow-400/70 rounded-2xl p-6 shadow-[0_0_35px_rgba(0,0,0,0.65)]">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded bg-lime-500/20 border border-lime-400/60 text-lime-300 font-osd text-sm tracking-widest uppercase mb-3">
+                ● FREE PLAY • READY TO SING
+              </div>
+              <h1 className="font-osd text-4xl md:text-5xl font-bold text-white osd-shadow-lg leading-tight">
+                ENTER <span className="text-yellow-300">5-DIGIT</span> SONG NUMBER
+              </h1>
+              <p className="text-lg md:text-xl text-slate-200 mt-2 font-medium osd-shadow">
+                Scan the QR code with your phone to browse the{' '}
+                <span className="text-cyan-300 font-bold">
+                  {state.totalSongs.toLocaleString()}-song
+                </span>{' '}
+                songbook and punch in numbers on the keypad!
+              </p>
+              <div className="mt-4 flex flex-wrap gap-2 text-xs md:text-sm font-osd tracking-wider">
+                <span className="px-2.5 py-1 rounded bg-blue-950/90 border border-blue-400/50 text-blue-200">
+                  10xxx OPM CLASSICS
+                </span>
+                <span className="px-2.5 py-1 rounded bg-rose-950/90 border border-rose-400/50 text-rose-200">
+                  20xxx OPM ROCK
+                </span>
+                <span className="px-2.5 py-1 rounded bg-amber-950/90 border border-amber-400/50 text-amber-200">
+                  30xxx ENGLISH CLASSICS
+                </span>
+                <span className="px-2.5 py-1 rounded bg-purple-950/90 border border-purple-400/50 text-purple-200">
+                  40xxx POP & DUETS
+                </span>
+                <span className="px-2.5 py-1 rounded bg-emerald-950/90 border border-emerald-400/50 text-emerald-200">
+                  90xxx LOCAL VIDEOS
+                </span>
+              </div>
+            </div>
+
+            {/* Tonight's Hall of Fame Leaderboard */}
+            <div className="bg-slate-950/75 backdrop-blur-sm border border-amber-400/45 rounded-2xl p-5 shadow-xl">
+              <div className="flex items-center justify-between mb-3">
+                <div className="flex items-center gap-2 font-osd text-xl font-bold text-yellow-300 osd-shadow tracking-wider">
+                  <Trophy className="w-5 h-5 text-yellow-400" />
+                  TONIGHT&apos;S HALL OF FAME
+                </div>
+                <span className="text-xs font-osd text-slate-400 tracking-widest uppercase">
+                  TOP SINGERS
+                </span>
+              </div>
+
+              {state.hallOfFame.length === 0 ? (
+                <div className="text-slate-300/90 font-osd text-base py-3 text-center border border-dashed border-slate-700 rounded-xl">
+                  No scores yet tonight — grab the mic and set the first high score! 🎤
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {state.hallOfFame.slice(0, 5).map((entry, idx) => (
+                    <div
+                      key={entry.id}
+                      className="flex items-center justify-between gap-3 px-3.5 py-2 rounded-lg bg-white/5 border border-white/10"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span
+                          className={`w-7 h-7 rounded-full flex items-center justify-center font-osd font-bold text-sm shrink-0 ${
+                            idx === 0
+                              ? 'bg-yellow-400 text-black'
+                              : idx === 1
+                                ? 'bg-slate-300 text-black'
+                                : idx === 2
+                                  ? 'bg-amber-600 text-white'
+                                  : 'bg-slate-800 text-slate-300'
+                          }`}
+                        >
+                          {idx === 0 ? <Crown className="w-4 h-4" /> : idx + 1}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="font-bold text-white truncate">
+                            {entry.singerName}{' '}
+                            <span className="text-slate-400 font-normal text-sm">
+                              — {entry.songTitle}
+                            </span>
+                          </div>
+                          <div className="text-xs text-cyan-300/80 font-lcd">
+                            #{entry.songCode} • {entry.songArtist}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="font-osd text-2xl font-bold text-lime-300 osd-shadow shrink-0">
+                        {entry.score}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Right Side: Prominent Scannable QR Code Card */}
+          <div className="lg:col-span-5 flex justify-center">
+            <div className="bg-slate-950/90 border-2 border-cyan-400/80 rounded-3xl p-6 shadow-[0_0_50px_rgba(34,211,238,0.28)] max-w-sm w-full text-center">
+              <div className="inline-flex items-center gap-2 text-cyan-300 font-osd text-base font-bold tracking-widest uppercase mb-3">
+                <Smartphone className="w-5 h-5" />
+                SCAN FOR SONGBOOK &amp; KEYPAD
+              </div>
+
+              <div className="bg-white rounded-2xl p-4 inline-block shadow-inner mx-auto">
+                <img
+                  src={qrSrc}
+                  alt="Scan QR to open karaoke songbook"
+                  className="w-56 h-56 md:w-64 md:h-64 block"
+                />
+              </div>
+
+              <div className="mt-4">
+                <div className="text-xs font-osd tracking-widest text-slate-400 uppercase">
+                  CONNECT TO HOME WI-FI &amp; VISIT
+                </div>
+                <div className="mt-1 font-lcd text-sm md:text-base font-bold text-yellow-300 bg-black/70 border border-yellow-400/35 rounded-lg px-3 py-1.5 break-all">
+                  {state.remoteUrl}
+                </div>
+              </div>
+
+              <div className="mt-3 text-xs text-slate-400 font-osd tracking-wider">
+                HOST TIP: PRESS <span className="text-white font-bold">[H]</span> FOR CONTROLS •{' '}
+                <span className="text-white font-bold">[F]</span> FULLSCREEN
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Bottom Classic Scrolling Songbook Marquee */}
+        <div className="bg-blue-950/85 border-y-2 border-yellow-400/80 py-2 overflow-hidden rounded-lg shadow-lg">
+          {marqueeSongs.length > 0 ? (
+            <div className="animate-marquee font-osd text-lg md:text-xl font-bold tracking-wide">
+              {[...marqueeSongs, ...marqueeSongs].map((s, idx) => (
+                <span key={`${s.id}-${idx}`} className="inline-flex items-center mx-6 whitespace-nowrap">
+                  <span className="text-lime-300 font-lcd mr-2 osd-shadow">{s.code}</span>
+                  <span className="text-yellow-200 osd-shadow">{s.title}</span>
+                  <span className="text-cyan-300 ml-2 text-base font-normal">({s.artist})</span>
+                  <span className="text-amber-400 ml-6">★</span>
+                </span>
+              ))}
+            </div>
+          ) : (
+            <div className="text-center font-osd text-yellow-300 tracking-widest">
+              ★ WELCOME TO PLATINUM FAM VIDEOKE • SCAN QR TO PICK YOUR FAVORITE SONG ★
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

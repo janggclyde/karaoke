@@ -1,0 +1,16 @@
+node_modules/
+dist/
+data/*.db
+data/*.db-wal
+data/*.db-shm
+songs/*.mp4
+songs/*.mkv
+songs/*.webm
+songs/*.mov
+backgrounds/*.mp4
+backgrounds/*.webm
+backgrounds/*.jpg
+backgrounds/*.jpeg
+backgrounds/*.png
+.DS_Store
+Thumbs.db
