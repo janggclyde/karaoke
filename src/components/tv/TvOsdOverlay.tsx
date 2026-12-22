@@ -1,5 +1,6 @@
 import { Pause, Radio, Sparkles } from 'lucide-react';
 import type { KaraokeState, TvToast } from '../../../shared/types';
+import { QrCodeImg } from '../QrCodeImg';
 
 interface TvOsdOverlayProps {
   state: KaraokeState;
@@ -12,7 +13,6 @@ export function TvOsdOverlay({ state, toasts }: TvOsdOverlayProps) {
   const nextUp = state.queue[0] ?? null;
   const digitInput = state.digitInput;
   const hasDigits = digitInput.digits.length > 0;
-  const qrSrc = `/api/qr?url=${encodeURIComponent(state.remoteUrl)}`;
 
   return (
     <div className="fixed inset-0 pointer-events-none z-30 select-none">
@@ -57,7 +57,11 @@ export function TvOsdOverlay({ state, toasts }: TvOsdOverlayProps) {
           {isPlayingOrPaused && state.qrVisibleDuringPlay && (
             <div className="bg-black/75 border-2 border-cyan-400/75 rounded-xl p-1.5 shadow-2xl flex flex-col items-center shrink-0">
               <div className="bg-white rounded-lg p-1">
-                <img src={qrSrc} alt="Scan QR" className="w-20 h-20 md:w-24 md:h-24 block" />
+                <QrCodeImg
+                  value={state.remoteUrl}
+                  alt="Scan QR"
+                  className="w-20 h-20 md:w-24 md:h-24 block"
+                />
               </div>
               <span className="font-osd text-[10px] font-bold tracking-widest text-cyan-200 mt-1 uppercase">
                 SCAN TO QUEUE

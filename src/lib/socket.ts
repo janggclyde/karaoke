@@ -1,18 +1,31 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { RealtimeChannel } from '@supabase/supabase-js';
 import { io, type Socket } from 'socket.io-client';
 import type { KaraokeState, SoundboardClip, TvToast, VoiceClip } from '../../shared/types';
+import {
+  CloudTvEngine,
+  getSupabaseClient,
+  HAS_SUPABASE,
+  isCloudMode,
+  resolveRoomCode,
+} from './cloudEngine';
+import { writeLocalOverlay, type CustomCatalogOverlay } from './catalogStore';
 
-let sharedSocket: Socket | null = null;
+export interface KaraokeTransport {
+  emit: (event: string, payload?: unknown, ack?: (res: unknown) => void) => void;
+}
 
-export function getSocket(): Socket {
-  if (!sharedSocket) {
-    sharedSocket = io(window.location.origin, {
+let sharedLocalSocket: Socket | null = null;
+
+function getLocalSocket(): Socket {
+  if (!sharedLocalSocket) {
+    sharedLocalSocket = io(window.location.origin, {
       transports: ['websocket', 'polling'],
       reconnection: true,
       reconnectionDelay: 600,
     });
   }
-  return sharedSocket;
+  return sharedLocalSocket;
 }
 
 export function getClientSessionId(): string {
@@ -25,54 +38,242 @@ export function getClientSessionId(): string {
   return id;
 }
 
-export function useKaraokeSocket(handlers?: {
+export function useKaraokeSocket(options?: {
+  role?: 'tv' | 'remote' | 'host' | 'home';
+  roomCodeOverride?: string;
   onVoice?: (clip: VoiceClip) => void;
   onToast?: (toast: TvToast) => void;
   onSfx?: (clip: SoundboardClip) => void;
   onCatalogUpdated?: () => void;
 }) {
+  const role = options?.role ?? 'remote';
+  const cloud = isCloudMode();
   const [state, setState] = useState<KaraokeState | null>(null);
   const [connected, setConnected] = useState(false);
+  const [roomCode, setRoomCode] = useState<string>(() => {
+    if (!cloud) return '';
+    if (options?.roomCodeOverride) return options.roomCodeOverride.toUpperCase();
+    return resolveRoomCode(role === 'tv' || role === 'home');
+  });
+
+  // Update roomCode if caller changes override (e.g. user enters room code on /host or /remote)
+  useEffect(() => {
+    if (cloud && options?.roomCodeOverride) {
+      setRoomCode(options.roomCodeOverride.toUpperCase());
+    }
+  }, [cloud, options?.roomCodeOverride]);
+
+  const handlersRef = useRef(options);
+  handlersRef.current = options;
+
+  const tvEngineRef = useRef<CloudTvEngine | null>(null);
+  const clientChannelRef = useRef<RealtimeChannel | null>(null);
+  const clientBcRef = useRef<BroadcastChannel | null>(null);
+  const pendingAcksRef = useRef(new Map<string, (res: unknown) => void>());
 
   useEffect(() => {
-    const socket = getSocket();
+    // === MODE 1: LOCAL PC SERVER (Express + Socket.IO + SQLite) ===
+    if (!cloud) {
+      const socket = getLocalSocket();
+      const handleConnect = () => setConnected(true);
+      const handleDisconnect = () => setConnected(false);
+      const handleState = (next: KaraokeState) => setState(next);
+      const handleVoice = (p: { clip: VoiceClip }) => handlersRef.current?.onVoice?.(p.clip);
+      const handleToast = (t: TvToast) => handlersRef.current?.onToast?.(t);
+      const handleSfx = (p: { clip: SoundboardClip }) => handlersRef.current?.onSfx?.(p.clip);
+      const handleCatalog = () => handlersRef.current?.onCatalogUpdated?.();
 
-    const handleConnect = () => setConnected(true);
-    const handleDisconnect = () => setConnected(false);
-    const handleState = (next: KaraokeState) => setState(next);
-    const handleVoice = (payload: { clip: VoiceClip }) => handlers?.onVoice?.(payload.clip);
-    const handleToast = (toast: TvToast) => handlers?.onToast?.(toast);
-    const handleSfx = (payload: { clip: SoundboardClip }) => handlers?.onSfx?.(payload.clip);
-    const handleCatalog = () => handlers?.onCatalogUpdated?.();
+      socket.on('connect', handleConnect);
+      socket.on('disconnect', handleDisconnect);
+      socket.on('state:update', handleState);
+      socket.on('tv:voice', handleVoice);
+      socket.on('tv:toast', handleToast);
+      socket.on('tv:sfx', handleSfx);
+      socket.on('catalog:updated', handleCatalog);
 
-    socket.on('connect', handleConnect);
-    socket.on('disconnect', handleDisconnect);
-    socket.on('state:update', handleState);
-    socket.on('tv:voice', handleVoice);
-    socket.on('tv:toast', handleToast);
-    socket.on('tv:sfx', handleSfx);
-    socket.on('catalog:updated', handleCatalog);
+      if (socket.connected) setConnected(true);
 
-    if (socket.connected) setConnected(true);
+      fetch('/api/state')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data: KaraokeState | null) => {
+          if (data) setState((prev) => prev ?? data);
+        })
+        .catch(() => {});
 
-    // Hydrate immediately via HTTP in case socket takes a moment
-    fetch('/api/state')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: KaraokeState | null) => {
-        if (data) setState((prev) => prev ?? data);
-      })
-      .catch(() => {});
+      return () => {
+        socket.off('connect', handleConnect);
+        socket.off('disconnect', handleDisconnect);
+        socket.off('state:update', handleState);
+        socket.off('tv:voice', handleVoice);
+        socket.off('tv:toast', handleToast);
+        socket.off('tv:sfx', handleSfx);
+        socket.off('catalog:updated', handleCatalog);
+      };
+    }
+
+    // === MODE 2: CLOUD MODE (Vercel + Supabase Realtime) ===
+    if (!roomCode) {
+      setConnected(false);
+      return;
+    }
+
+    // TV Role runs the authoritative CloudTvEngine directly
+    if (role === 'tv') {
+      // Ensure URL displays ?room=XXXX so it's easy to share or bookmark
+      const url = new URL(window.location.href);
+      if (url.searchParams.get('room') !== roomCode) {
+        url.searchParams.set('room', roomCode);
+        window.history.replaceState({}, '', url.toString());
+      }
+
+      const engine = new CloudTvEngine(roomCode, {
+        onState: (next) => setState(next),
+        onVoice: (clip) => handlersRef.current?.onVoice?.(clip),
+        onToast: (toast) => handlersRef.current?.onToast?.(toast),
+        onSfx: (clip) => handlersRef.current?.onSfx?.(clip),
+        onConnectedChange: (ok) => setConnected(ok),
+        onCatalogUpdated: () => handlersRef.current?.onCatalogUpdated?.(),
+      });
+      tvEngineRef.current = engine;
+
+      return () => {
+        engine.destroy();
+        tvEngineRef.current = null;
+      };
+    }
+
+    // Remote / Host / Home roles connect to the TV's Supabase Realtime channel
+    const handleWireEvent = (event: string, payload: unknown) => {
+      if (event === 'state:update' && payload) {
+        setState(payload as KaraokeState);
+      } else if (event === 'catalog:overlay' && payload) {
+        writeLocalOverlay(payload as CustomCatalogOverlay);
+        handlersRef.current?.onCatalogUpdated?.();
+      } else if (event === 'ack:response' && payload) {
+        const { reqId, response } = payload as { reqId?: string; response?: unknown };
+        if (reqId && pendingAcksRef.current.has(reqId)) {
+          const cb = pendingAcksRef.current.get(reqId)!;
+          pendingAcksRef.current.delete(reqId);
+          cb(response);
+        }
+      }
+    };
+
+    if (typeof BroadcastChannel !== 'undefined') {
+      const bc = new BroadcastChannel(`karaoke-room:${roomCode}`);
+      bc.onmessage = (ev) => {
+        const msg = ev.data as { event?: string; payload?: unknown };
+        if (msg?.event) handleWireEvent(msg.event, msg.payload);
+      };
+      bc.postMessage({ event: 'client:sync', payload: {} });
+      clientBcRef.current = bc;
+    }
+
+    const sb = getSupabaseClient();
+    let syncTimer: number | null = null;
+
+    if (sb) {
+      const ch = sb.channel(`karaoke-room:${roomCode}`, {
+        config: { broadcast: { self: false } },
+      });
+
+      ch.on('broadcast', { event: 'state:update' }, ({ payload }) =>
+        handleWireEvent('state:update', payload)
+      );
+      ch.on('broadcast', { event: 'catalog:overlay' }, ({ payload }) =>
+        handleWireEvent('catalog:overlay', payload)
+      );
+      ch.on('broadcast', { event: 'ack:response' }, ({ payload }) =>
+        handleWireEvent('ack:response', payload)
+      );
+
+      ch.subscribe((status) => {
+        const ok = status === 'SUBSCRIBED';
+        setConnected(ok);
+        if (ok) {
+          void ch.send({ type: 'broadcast', event: 'client:sync', payload: {} });
+          syncTimer = window.setInterval(() => {
+            void ch.send({ type: 'broadcast', event: 'client:sync', payload: {} });
+          }, 3000);
+        }
+      });
+
+      clientChannelRef.current = ch;
+    } else {
+      setConnected(false);
+    }
 
     return () => {
-      socket.off('connect', handleConnect);
-      socket.off('disconnect', handleDisconnect);
-      socket.off('state:update', handleState);
-      socket.off('tv:voice', handleVoice);
-      socket.off('tv:toast', handleToast);
-      socket.off('tv:sfx', handleSfx);
-      socket.off('catalog:updated', handleCatalog);
+      if (syncTimer) clearInterval(syncTimer);
+      if (clientBcRef.current) {
+        clientBcRef.current.close();
+        clientBcRef.current = null;
+      }
+      if (clientChannelRef.current) {
+        if (sb) void sb.removeChannel(clientChannelRef.current);
+        clientChannelRef.current = null;
+      }
     };
-  }, []);
+  }, [cloud, role, roomCode]);
 
-  return { socket: getSocket(), state, connected };
+  const transport: KaraokeTransport = useMemo(
+    () => ({
+      emit: (event: string, payload?: unknown, ack?: (res: unknown) => void) => {
+        if (!cloud) {
+          const sock = getLocalSocket();
+          if (ack) sock.emit(event, payload, ack);
+          else sock.emit(event, payload);
+          return;
+        }
+
+        if (role === 'tv' && tvEngineRef.current) {
+          tvEngineRef.current.handleIncoming(event, payload, ack);
+          return;
+        }
+
+        // Remote / Host -> broadcast to TV over Supabase Realtime + local BroadcastChannel
+        const body =
+          payload && typeof payload === 'object'
+            ? { ...(payload as Record<string, unknown>) }
+            : {};
+
+        if (ack) {
+          const reqId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+          body.reqId = reqId;
+          pendingAcksRef.current.set(reqId, ack);
+          window.setTimeout(() => {
+            if (pendingAcksRef.current.has(reqId)) {
+              pendingAcksRef.current.delete(reqId);
+              ack({
+                ok: false,
+                message: 'TV screen not responding — make sure /tv is open for this room!',
+              });
+            }
+          }, 5000);
+        }
+
+        if (clientBcRef.current) {
+          try {
+            clientBcRef.current.postMessage({ event, payload: body });
+          } catch {
+            // ignore
+          }
+        }
+        if (clientChannelRef.current) {
+          void clientChannelRef.current.send({ type: 'broadcast', event, payload: body });
+        }
+      },
+    }),
+    [cloud, role]
+  );
+
+  return {
+    socket: transport,
+    state,
+    connected,
+    cloudMode: cloud,
+    hasSupabase: HAS_SUPABASE,
+    roomCode,
+    setRoomCode,
+  };
 }

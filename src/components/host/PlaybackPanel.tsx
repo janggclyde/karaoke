@@ -12,16 +12,17 @@ import {
   VolumeX,
   Wifi,
 } from 'lucide-react';
-import type { Socket } from 'socket.io-client';
 import type { KaraokeState } from '../../../shared/types';
+import type { KaraokeTransport } from '../../lib/socket';
+import { QrCodeImg } from '../QrCodeImg';
 
 interface PlaybackPanelProps {
   state: KaraokeState;
-  socket: Socket;
+  socket: KaraokeTransport;
+  roomCode?: string;
 }
 
-export function PlaybackPanel({ state, socket }: PlaybackPanelProps) {
-  const qrSrc = `/api/qr?url=${encodeURIComponent(state.remoteUrl)}`;
+export function PlaybackPanel({ state, socket, roomCode }: PlaybackPanelProps) {
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -80,7 +81,7 @@ export function PlaybackPanel({ state, socket }: PlaybackPanelProps) {
           </div>
 
           <a
-            href="/tv"
+            href={roomCode ? `/tv?room=${encodeURIComponent(roomCode)}` : '/tv'}
             target="_blank"
             rel="noreferrer"
             className="px-3.5 py-2 rounded-xl bg-yellow-400 hover:bg-yellow-300 text-black font-osd font-bold text-xs tracking-wider flex items-center gap-1.5 shrink-0"
@@ -200,12 +201,12 @@ export function PlaybackPanel({ state, socket }: PlaybackPanelProps) {
       {/* QR Code & LAN Wi-Fi Adapter Selector */}
       <div className="lg:col-span-4 bg-slate-900/90 border border-slate-800 rounded-2xl p-4 flex items-center gap-4">
         <div className="bg-white rounded-xl p-2 shrink-0">
-          <img src={qrSrc} alt="Mobile Remote QR" className="w-28 h-28 block" />
+          <QrCodeImg value={state.remoteUrl} alt="Mobile Remote QR" className="w-28 h-28 block" />
         </div>
         <div className="flex-1 min-w-0 space-y-2">
           <div className="flex items-center gap-1.5 text-xs font-osd font-bold text-cyan-300 tracking-wider uppercase">
             <Wifi className="w-4 h-4" />
-            PHONE QR ADDRESS
+            {roomCode ? `CLOUD ROOM: ${roomCode}` : 'PHONE QR ADDRESS'}
           </div>
           <a
             href={state.remoteUrl}

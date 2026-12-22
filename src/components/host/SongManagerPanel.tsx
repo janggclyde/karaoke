@@ -12,7 +12,6 @@ import {
   Check,
   X,
 } from 'lucide-react';
-import type { Socket } from 'socket.io-client';
 import type {
   Song,
   SongCategory,
@@ -20,13 +19,21 @@ import type {
   YouTubeSearchCandidate,
 } from '../../../shared/types';
 import { SONG_CATEGORIES } from '../../../shared/types';
+import {
+  applyCatalogOverlay,
+  loadStaticBaseCatalog,
+  readLocalOverlay,
+} from '../../lib/catalogStore';
+import { isCloudMode } from '../../lib/cloudEngine';
+import type { KaraokeTransport } from '../../lib/socket';
 
 interface SongManagerPanelProps {
-  socket: Socket;
+  socket: KaraokeTransport;
   totalSongs: number;
 }
 
 export function SongManagerPanel({ socket, totalSongs }: SongManagerPanelProps) {
+  const cloud = isCloudMode();
   const [tab, setTab] = useState<'browse' | 'youtube' | 'local'>('browse');
 
   // Browse state
@@ -63,6 +70,32 @@ export function SongManagerPanel({ socket, totalSongs }: SongManagerPanelProps) 
 
   const fetchList = () => {
     setLoadingList(true);
+    if (cloud) {
+      loadStaticBaseCatalog()
+        .then((base) => {
+          const { songs, categoryCounts } = applyCatalogOverlay(base, readLocalOverlay());
+          const targetCat = tab === 'local' ? 'Local' : category;
+          const q = query.trim().toLowerCase();
+          const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+          const filtered = songs.filter((s) => {
+            if (targetCat !== 'All' && s.category !== targetCat) return false;
+            if (tokens.length > 0) {
+              const hay = `${s.code} ${s.title} ${s.artist}`.toLowerCase();
+              if (!tokens.every((t) => hay.includes(t))) return false;
+            }
+            return true;
+          });
+          setResult({
+            songs: filtered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE),
+            total: filtered.length,
+            categoryCounts,
+          });
+        })
+        .catch(() => {})
+        .finally(() => setLoadingList(false));
+      return;
+    }
+
     const params = new URLSearchParams({
       q: query,
       category: tab === 'local' ? 'Local' : category,
@@ -84,7 +117,10 @@ export function SongManagerPanel({ socket, totalSongs }: SongManagerPanelProps) 
     if (!ytQuery.trim()) return;
     setYtSearching(true);
     try {
-      const res = await fetch(`/api/host/youtube/search?q=${encodeURIComponent(ytQuery.trim())}`);
+      const endpoint = cloud
+        ? `/api/youtube-search?q=${encodeURIComponent(ytQuery.trim())}`
+        : `/api/host/youtube/search?q=${encodeURIComponent(ytQuery.trim())}`;
+      const res = await fetch(endpoint);
       const data = await res.json();
       setYtCandidates(data.candidates ?? []);
     } catch {
@@ -106,6 +142,43 @@ export function SongManagerPanel({ socket, totalSongs }: SongManagerPanelProps) 
   ) => {
     setBusyAction(true);
     try {
+      if (cloud) {
+        const res = await fetch('/api/youtube-info', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ urlOrId: payload.urlOrId }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.info) {
+          notify(false, data.error || 'Could not resolve YouTube video');
+          return;
+        }
+        const item = {
+          youtubeId: data.info.youtubeId as string,
+          title: payload.title?.trim() || (data.info.title as string),
+          artist: payload.artist?.trim() || (data.info.artist as string),
+          category: (payload.category || data.info.category || 'English Classics') as SongCategory,
+          durationSec: payload.durationSec ?? data.info.durationSec ?? 210,
+        };
+        socket.emit('host:cloud-add-songs', { items: [item] }, (ack: unknown) => {
+          const parsed = ack as { ok?: boolean; added?: Song[] } | undefined;
+          const addedSong = parsed?.added?.[0];
+          if (addedSong) {
+            notify(true, `Added #${addedSong.code}: ${addedSong.title} (${addedSong.artist})`);
+            if (alsoQueue) {
+              socket.emit('queue:reserve', { code: addedSong.code, singerName: 'Host' });
+            }
+            fetchList();
+          } else {
+            notify(false, 'Song already exists in book or TV screen is not open');
+          }
+        });
+        setYtUrl('');
+        setYtTitle('');
+        setYtArtist('');
+        return;
+      }
+
       const res = await fetch('/api/host/songs/youtube', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -139,6 +212,30 @@ export function SongManagerPanel({ socket, totalSongs }: SongManagerPanelProps) 
     if (!playlistUrl.trim()) return;
     setBusyAction(true);
     try {
+      if (cloud) {
+        const res = await fetch('/api/youtube-playlist', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ playlistUrl: playlistUrl.trim(), defaultCategory: playlistCat }),
+        });
+        const data = await res.json();
+        if (!res.ok || !Array.isArray(data.items) || data.items.length === 0) {
+          notify(false, data.error || 'No playable videos found in playlist');
+          return;
+        }
+        socket.emit('host:cloud-add-songs', { items: data.items }, (ack: unknown) => {
+          const parsed = ack as { ok?: boolean; added?: Song[]; skipped?: number } | undefined;
+          const count = parsed?.added?.length ?? 0;
+          notify(
+            true,
+            `Imported ${count} new songs from playlist! (${parsed?.skipped ?? 0} duplicates skipped)`
+          );
+          fetchList();
+        });
+        setPlaylistUrl('');
+        return;
+      }
+
       const res = await fetch('/api/host/songs/youtube-playlist', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -162,6 +259,10 @@ export function SongManagerPanel({ socket, totalSongs }: SongManagerPanelProps) 
   };
 
   const handleRescanLocal = async () => {
+    if (cloud) {
+      notify(false, 'Local MP4 folder is only available when running locally via start-karaoke.bat');
+      return;
+    }
     setBusyAction(true);
     try {
       const res = await fetch('/api/host/local/rescan', { method: 'POST' });
@@ -180,6 +281,21 @@ export function SongManagerPanel({ socket, totalSongs }: SongManagerPanelProps) 
 
   const handleSaveEdit = async () => {
     if (!editingSong) return;
+    if (cloud) {
+      socket.emit('host:cloud-update-song', {
+        id: editingSong.id,
+        updates: {
+          code: editingSong.code,
+          title: editingSong.title,
+          artist: editingSong.artist,
+          category: editingSong.category,
+        },
+      });
+      notify(true, `Updated #${editingSong.code}`);
+      setEditingSong(null);
+      window.setTimeout(fetchList, 150);
+      return;
+    }
     try {
       const res = await fetch(`/api/host/songs/${editingSong.id}`, {
         method: 'PATCH',
@@ -206,6 +322,12 @@ export function SongManagerPanel({ socket, totalSongs }: SongManagerPanelProps) 
 
   const handleDelete = async (song: Song) => {
     if (!window.confirm(`Delete #${song.code} — ${song.title}?`)) return;
+    if (cloud) {
+      socket.emit('host:cloud-delete-song', { id: song.id });
+      notify(true, `Deleted #${song.code}`);
+      window.setTimeout(fetchList, 150);
+      return;
+    }
     await fetch(`/api/host/songs/${song.id}`, { method: 'DELETE' });
     notify(true, `Deleted #${song.code}`);
     fetchList();
@@ -244,19 +366,21 @@ export function SongManagerPanel({ socket, totalSongs }: SongManagerPanelProps) 
           >
             <Youtube className="w-4 h-4" /> ADD YOUTUBE / PLAYLIST
           </button>
-          <button
-            onClick={() => {
-              setTab('local');
-              setPage(0);
-            }}
-            className={`px-3 py-1.5 rounded-lg text-xs font-osd font-bold tracking-wider flex items-center gap-1.5 ${
-              tab === 'local'
-                ? 'bg-emerald-500 text-black'
-                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-            }`}
-          >
-            <FolderSync className="w-4 h-4" /> LOCAL FOLDER (90xxx)
-          </button>
+          {!cloud && (
+            <button
+              onClick={() => {
+                setTab('local');
+                setPage(0);
+              }}
+              className={`px-3 py-1.5 rounded-lg text-xs font-osd font-bold tracking-wider flex items-center gap-1.5 ${
+                tab === 'local'
+                  ? 'bg-emerald-500 text-black'
+                  : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+              }`}
+            >
+              <FolderSync className="w-4 h-4" /> LOCAL FOLDER (90xxx)
+            </button>
+          )}
         </div>
       </div>
 

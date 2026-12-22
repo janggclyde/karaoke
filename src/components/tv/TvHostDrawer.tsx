@@ -16,14 +16,15 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import type { Socket } from 'socket.io-client';
 import type { KaraokeState, SoundboardClip } from '../../../shared/types';
+import type { KaraokeTransport } from '../../lib/socket';
 
 interface TvHostDrawerProps {
   open: boolean;
   onClose: () => void;
   state: KaraokeState;
-  socket: Socket;
+  socket: KaraokeTransport;
+  roomCode?: string;
   onFinishWithScore: () => void;
 }
 
@@ -32,6 +33,7 @@ export function TvHostDrawer({
   onClose,
   state,
   socket,
+  roomCode,
   onFinishWithScore,
 }: TvHostDrawerProps) {
   const [quickCode, setQuickCode] = useState('');
@@ -74,7 +76,7 @@ export function TvHostDrawer({
           </div>
           <div className="flex items-center gap-2">
             <a
-              href="/host"
+              href={roomCode ? `/host?room=${encodeURIComponent(roomCode)}` : '/host'}
               target="_blank"
               rel="noreferrer"
               className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-semibold flex items-center gap-1"

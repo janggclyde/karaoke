@@ -31,7 +31,8 @@ export function TvPage() {
     soundEngine.playSoundboard(clip);
   }, []);
 
-  const { socket, state, connected } = useKaraokeSocket({
+  const { socket, state, connected, cloudMode, hasSupabase, roomCode } = useKaraokeSocket({
+    role: 'tv',
     onVoice: handleVoice,
     onToast: handleToast,
     onSfx: handleSfx,
@@ -210,7 +211,7 @@ export function TvPage() {
   return (
     <div className="fixed inset-0 bg-black overflow-hidden">
       {/* Main Phase Renderer */}
-      {state.phase === 'idle' && <TvIdleScreen state={state} />}
+      {state.phase === 'idle' && <TvIdleScreen state={state} roomCode={cloudMode ? roomCode : undefined} />}
 
       {(state.phase === 'intro' || state.phase === 'playing' || state.phase === 'paused') &&
         state.currentItem && (
@@ -246,10 +247,19 @@ export function TvPage() {
         HOST [H]
       </button>
 
-      {/* Connection lost indicator */}
-      {!connected && (
+      {/* Connection lost / Supabase setup reminder */}
+      {cloudMode && !hasSupabase && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 bg-amber-950/95 border border-amber-400 text-amber-100 px-4 py-2 rounded-xl text-xs font-semibold shadow-2xl max-w-xl text-center">
+          Cloud Setup Needed for Phone QR Sync: Add{' '}
+          <code className="text-yellow-300">VITE_SUPABASE_URL</code> and{' '}
+          <code className="text-yellow-300">VITE_SUPABASE_ANON_KEY</code> in Vercel Project
+          Settings → Environment Variables, then redeploy.
+        </div>
+      )}
+
+      {!connected && (!cloudMode || hasSupabase) && (
         <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 bg-rose-600 text-white px-4 py-1.5 rounded-full text-xs font-bold shadow-lg">
-          Reconnecting to Videoke Server...
+          {cloudMode ? 'Connecting to Cloud Realtime Room...' : 'Reconnecting to Videoke Server...'}
         </div>
       )}
 
@@ -283,6 +293,7 @@ export function TvPage() {
         onClose={() => setDrawerOpen(false)}
         state={state}
         socket={socket}
+        roomCode={cloudMode ? roomCode : undefined}
         onFinishWithScore={handleFinishWithScore}
       />
     </div>

@@ -9,12 +9,12 @@ import {
   Trash2,
   Trophy,
 } from 'lucide-react';
-import type { Socket } from 'socket.io-client';
 import type { KaraokeState, ReserveResponse } from '../../../shared/types';
+import type { KaraokeTransport } from '../../lib/socket';
 
 interface QueuePanelProps {
   state: KaraokeState;
-  socket: Socket;
+  socket: KaraokeTransport;
 }
 
 export function QueuePanel({ state, socket }: QueuePanelProps) {
@@ -27,9 +27,10 @@ export function QueuePanel({ state, socket }: QueuePanelProps) {
     socket.emit(
       'queue:reserve',
       { code: code.trim(), singerName: singer.trim(), priority },
-      (res: ReserveResponse) => {
-        setMsg({ ok: res.ok, text: res.message });
-        if (res.ok) setCode('');
+      (res: unknown) => {
+        const parsed = res as ReserveResponse | undefined;
+        setMsg({ ok: Boolean(parsed?.ok), text: parsed?.message || 'Done' });
+        if (parsed?.ok) setCode('');
         window.setTimeout(() => setMsg(null), 3500);
       }
     );

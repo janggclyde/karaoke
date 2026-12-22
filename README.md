@@ -18,7 +18,7 @@ A local Wi-Fi classic 2000s Platinum / Megapro-style Filipino karaoke app built 
   - Party Soundboard SFX: **Palakpak (Applause)** `[F1]`, **Cheer!** `[F2]`, **Drumroll** `[F3]`, **Airhorn** `[F4]`.
   - **Hybrid Library**: 5,000+ real YouTube karaoke songs with automatic embed-failure self-healing + drop `.mp4`/`.webm`/`.mkv` videos into `songs/` for 100% offline, ad-free `90xxx` local playback.
 
-## Quick Start
+## Quick Start (Local Wi-Fi PC + Offline MP4s)
 Double-click **`start-karaoke.bat`**, or run in a terminal:
 ```powershell
 pnpm build
@@ -28,6 +28,14 @@ Then open:
 - **TV Screen**: `http://localhost:3456/tv` (click once to unlock audio, press `F` for fullscreen)
 - **Host Dashboard**: `http://localhost:3456/host`
 - **Family Phones**: Scan the QR code displayed on the TV!
+
+## Cloud Deployment (Vercel + Free Supabase Realtime)
+Works over any Wi-Fi or mobile data with all 5,104 YouTube karaoke songs bundled in `public/catalog.json` — **zero SQL tables needed**:
+1. Create a free project at [supabase.com](https://supabase.com) and copy your **Project URL** and **Anon Public Key** (*Project Settings → API*).
+2. In your Vercel project → **Settings → Environment Variables**, add:
+   - `VITE_SUPABASE_URL`
+   - `VITE_SUPABASE_ANON_KEY`
+3. Redeploy on Vercel. Open `/tv` on your TV (it creates a 4-letter Room Code & QR), then let family members scan the QR from any phone!
 
 ## TV Keyboard Shortcuts
 - `0–9` + `Enter` — Punch a 5-digit song number directly on the host PC

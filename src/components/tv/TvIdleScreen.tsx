@@ -1,12 +1,21 @@
 import { useEffect, useState } from 'react';
 import { Crown, Disc3, Music2, Smartphone, Trophy } from 'lucide-react';
 import type { KaraokeState, Song } from '../../../shared/types';
+import {
+  applyCatalogOverlay,
+  loadStaticBaseCatalog,
+  pickMarqueeSongs,
+  readLocalOverlay,
+} from '../../lib/catalogStore';
+import { isCloudMode } from '../../lib/cloudEngine';
+import { QrCodeImg } from '../QrCodeImg';
 
 interface TvIdleScreenProps {
   state: KaraokeState;
+  roomCode?: string;
 }
 
-export function TvIdleScreen({ state }: TvIdleScreenProps) {
+export function TvIdleScreen({ state, roomCode }: TvIdleScreenProps) {
   const [marqueeSongs, setMarqueeSongs] = useState<Song[]>([]);
   const [bgIndex, setBgIndex] = useState(0);
   const [clock, setClock] = useState(() =>
@@ -14,12 +23,21 @@ export function TvIdleScreen({ state }: TvIdleScreenProps) {
   );
 
   useEffect(() => {
-    fetch('/api/songs/marquee')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d: { songs?: Song[] } | null) => {
-        if (d?.songs) setMarqueeSongs(d.songs);
-      })
-      .catch(() => {});
+    if (isCloudMode()) {
+      loadStaticBaseCatalog()
+        .then((base) => {
+          const { songs } = applyCatalogOverlay(base, readLocalOverlay());
+          setMarqueeSongs(pickMarqueeSongs(songs, 30));
+        })
+        .catch(() => {});
+    } else {
+      fetch('/api/songs/marquee')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d: { songs?: Song[] } | null) => {
+          if (d?.songs) setMarqueeSongs(d.songs);
+        })
+        .catch(() => {});
+    }
   }, [state.totalSongs]);
 
   useEffect(() => {
@@ -39,7 +57,6 @@ export function TvIdleScreen({ state }: TvIdleScreenProps) {
 
   const currentBg = state.backgrounds[bgIndex];
   const isBgVideo = currentBg ? /\.(mp4|webm)$/i.test(currentBg) : false;
-  const qrSrc = `/api/qr?url=${encodeURIComponent(state.remoteUrl)}`;
 
   return (
     <div className="fixed inset-0 overflow-hidden select-none">
@@ -226,16 +243,21 @@ export function TvIdleScreen({ state }: TvIdleScreenProps) {
               </div>
 
               <div className="bg-white rounded-2xl p-4 inline-block shadow-inner mx-auto">
-                <img
-                  src={qrSrc}
+                <QrCodeImg
+                  value={state.remoteUrl}
                   alt="Scan QR to open karaoke songbook"
                   className="w-56 h-56 md:w-64 md:h-64 block"
                 />
               </div>
 
               <div className="mt-4">
+                {roomCode ? (
+                  <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-yellow-400/20 border border-yellow-400/60 font-osd text-sm font-bold text-yellow-300 tracking-widest mb-2">
+                    ROOM CODE: <span className="font-lcd text-white text-base">{roomCode}</span>
+                  </div>
+                ) : null}
                 <div className="text-xs font-osd tracking-widest text-slate-400 uppercase">
-                  CONNECT TO HOME WI-FI &amp; VISIT
+                  {roomCode ? 'SCAN FROM ANY PHONE OR VISIT' : 'CONNECT TO HOME WI-FI & VISIT'}
                 </div>
                 <div className="mt-1 font-lcd text-sm md:text-base font-bold text-yellow-300 bg-black/70 border border-yellow-400/35 rounded-lg px-3 py-1.5 break-all">
                   {state.remoteUrl}

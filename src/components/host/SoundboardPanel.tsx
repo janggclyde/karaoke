@@ -1,9 +1,9 @@
 import { Sparkles } from 'lucide-react';
-import type { Socket } from 'socket.io-client';
 import type { SoundboardClip } from '../../../shared/types';
+import type { KaraokeTransport } from '../../lib/socket';
 
 interface SoundboardPanelProps {
-  socket: Socket;
+  socket: KaraokeTransport;
 }
 
 const CLIPS: Array<{

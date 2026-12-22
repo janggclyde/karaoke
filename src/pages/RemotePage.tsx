@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BookOpen, Disc3, ListMusic, User, Wifi, WifiOff } from 'lucide-react';
 import type { ReserveResponse, Song } from '../../shared/types';
+import {
+  applyCatalogOverlay,
+  loadStaticBaseCatalog,
+  readLocalOverlay,
+} from '../lib/catalogStore';
+import { isCloudMode } from '../lib/cloudEngine';
 import { getClientSessionId, useKaraokeSocket } from '../lib/socket';
 import { NumberKeypad } from '../components/remote/NumberKeypad';
 import { QueueSheet } from '../components/remote/QueueSheet';
@@ -12,6 +18,7 @@ export function RemotePage() {
   const [loadingCatalog, setLoadingCatalog] = useState(true);
   const [activeTab, setActiveTab] = useState<'songbook' | 'queue'>('songbook');
   const [digits, setDigits] = useState('');
+  const [roomInput, setRoomInput] = useState('');
   const [singerName, setSingerName] = useState(() => localStorage.getItem('videoke_singer') ?? '');
   const [editingName, setEditingName] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -20,6 +27,18 @@ export function RemotePage() {
   const feedbackTimerRef = useRef<number | null>(null);
 
   const loadCatalog = useCallback(() => {
+    if (isCloudMode()) {
+      loadStaticBaseCatalog()
+        .then((base) => {
+          const merged = applyCatalogOverlay(base, readLocalOverlay());
+          setSongs(merged.songs);
+          setCategoryCounts(merged.categoryCounts);
+        })
+        .catch(() => {})
+        .finally(() => setLoadingCatalog(false));
+      return;
+    }
+
     fetch('/api/songs/catalog')
       .then((r) => (r.ok ? r.json() : null))
       .then((data: { songs?: Song[]; categoryCounts?: Record<string, number> } | null) => {
@@ -32,9 +51,11 @@ export function RemotePage() {
       .finally(() => setLoadingCatalog(false));
   }, []);
 
-  const { socket, state, connected } = useKaraokeSocket({
-    onCatalogUpdated: loadCatalog,
-  });
+  const { socket, state, connected, cloudMode, hasSupabase, roomCode, setRoomCode } =
+    useKaraokeSocket({
+      role: 'remote',
+      onCatalogUpdated: loadCatalog,
+    });
 
   useEffect(() => {
     loadCatalog();
@@ -98,13 +119,14 @@ export function RemotePage() {
         singerName: singerName.trim(),
         sessionId: sessionIdRef.current,
       },
-      (res: ReserveResponse) => {
+      (res: unknown) => {
+        const parsed = res as ReserveResponse | undefined;
         setSubmitting(false);
         setDigits('');
-        if (res?.ok) {
-          showFeedback('ok', `✓ RESERVED ${res.song?.code}: ${res.song?.title}`);
+        if (parsed?.ok) {
+          showFeedback('ok', `✓ RESERVED ${parsed.song?.code}: ${parsed.song?.title}`);
         } else {
-          showFeedback('err', res?.message || 'Could not reserve song');
+          showFeedback('err', parsed?.message || 'Could not reserve song');
         }
       }
     );
@@ -116,6 +138,44 @@ export function RemotePage() {
     localStorage.setItem('videoke_singer', clean);
   };
 
+  // In Cloud Mode, if opened manually without scanning the TV QR, ask for the 4-letter Room Code
+  if (cloudMode && !roomCode) {
+    return (
+      <div className="h-[100dvh] bg-[#070b14] text-white flex items-center justify-center p-6">
+        <div className="max-w-sm w-full bg-slate-900 border-2 border-yellow-400/70 rounded-2xl p-6 text-center space-y-4">
+          <Disc3 className="w-12 h-12 text-yellow-300 mx-auto animate-[spin_7s_linear_infinite]" />
+          <div>
+            <h1 className="font-osd text-2xl font-bold text-yellow-300 tracking-wider">
+              JOIN KARAOKE ROOM
+            </h1>
+            <p className="text-xs text-slate-400 mt-1">
+              Scan the QR code on the TV screen, or enter the 4-letter Room Code shown on the TV:
+            </p>
+          </div>
+          <input
+            type="text"
+            maxLength={8}
+            value={roomInput}
+            onChange={(e) => setRoomInput(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
+            placeholder="e.g. K7M4"
+            className="w-full text-center font-lcd text-2xl font-bold tracking-[0.25em] py-2.5 rounded-xl bg-slate-950 border border-cyan-400/60 text-yellow-300 outline-none"
+          />
+          <button
+            type="button"
+            disabled={roomInput.length < 2}
+            onClick={() => {
+              localStorage.setItem('videoke_cloud_room_code', roomInput);
+              setRoomCode(roomInput);
+            }}
+            className="w-full py-3 rounded-xl bg-lime-400 hover:bg-lime-300 disabled:opacity-40 text-black font-osd font-extrabold tracking-wider"
+          >
+            OPEN SONGBOOK &amp; KEYPAD
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="h-[100dvh] w-full max-w-xl mx-auto flex flex-col bg-[#070b14] text-white overflow-hidden">
       {/* Compact Classic Platinum Header */}
@@ -124,12 +184,16 @@ export function RemotePage() {
           <Disc3 className="w-6 h-6 text-yellow-300 shrink-0 animate-[spin_8s_linear_infinite]" />
           <div className="min-w-0">
             <div className="font-osd text-base font-bold text-yellow-300 tracking-wider leading-none truncate">
-              PLATINUM SONGBOOK
+              PLATINUM SONGBOOK {cloudMode && roomCode ? `• ${roomCode}` : ''}
             </div>
             <div className="flex items-center gap-1.5 text-[10px] text-slate-300 mt-0.5">
               {connected ? (
                 <span className="inline-flex items-center gap-1 text-lime-300">
-                  <Wifi className="w-3 h-3" /> Connected to TV
+                  <Wifi className="w-3 h-3" /> {state ? 'Connected to TV' : 'Room linked (open /tv)'}
+                </span>
+              ) : cloudMode && !hasSupabase ? (
+                <span className="inline-flex items-center gap-1 text-amber-300">
+                  <WifiOff className="w-3 h-3" /> Add Supabase keys in Vercel
                 </span>
               ) : (
                 <span className="inline-flex items-center gap-1 text-rose-400">
