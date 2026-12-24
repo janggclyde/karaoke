@@ -10,13 +10,13 @@ A local Wi-Fi classic 2000s Platinum / Megapro-style Filipino karaoke app built 
   - Classic animated **Post-Song Scoring Screen** with brass fanfare, applause, cheesy Platinum remarks, optional PC-mic activity toggle, and **Tonight's Hall of Fame**.
   - Optional **Idle Lounge BGM** & custom scenic backdrops (`backgrounds/`).
 - **Mobile QR Songbook & Keypad (`/remote`)**:
-  - Strict read-only **6,000+ song digital songbook binder** on top (instant search, category tabs, A–Z index tabs, smooth virtualized scrolling) + Queue viewer tab.
+  - Strict read-only **16,000+ song digital songbook binder** on top (instant search, category tabs, A–Z index tabs, smooth virtualized scrolling) + Queue viewer tab.
   - Fixed physical-style **Number Keypad** (`0–9`, `CLR`, `DEL`, `RESERVE`) docked directly below with retro green LCD song preview and optional remembered Singer Name.
   - Strictly Reserve-only on phones (no accidental skips!).
 - **Host Control & Song Manager (`/host` + `H` drawer on `/tv`)**:
   - Play/Pause, Skip, Finish & Score, Replay, Volume, First Reserve (priority jump), Reorder/Remove queue.
   - Party Soundboard SFX: **Palakpak (Applause)** `[F1]`, **Cheer!** `[F2]`, **Drumroll** `[F3]`, **Airhorn** `[F4]`.
-  - **Hybrid Library**: 6,000+ real no-intro/no-outro YouTube karaoke songs with automatic embed-failure self-healing + drop `.mp4`/`.webm`/`.mkv` videos into `songs/` for 100% offline, ad-free `90xxx` local playback.
+  - **Hybrid Library**: 16,000+ real no-intro/no-outro YouTube karaoke songs with automatic embed-failure self-healing + drop `.mp4`/`.webm`/`.mkv` videos into `songs/` for 100% offline, ad-free `90xxx` local playback.
 
 ## Quick Start (Local Wi-Fi PC + Offline MP4s)
 Double-click **`start-karaoke.bat`**, or run in a terminal:
@@ -30,7 +30,7 @@ Then open:
 - **Family Phones**: Scan the QR code displayed on the TV!
 
 ## Cloud Deployment (Vercel + Free Supabase Realtime)
-Works over any Wi-Fi or mobile data with all 6,000+ YouTube karaoke songs bundled in `public/catalog.json` — **zero SQL tables needed**:
+Works over any Wi-Fi or mobile data with all 16,000+ YouTube karaoke songs bundled in `public/catalog.json` — **zero SQL tables needed**:
 1. Create a free project at [supabase.com](https://supabase.com) and copy your **Project URL** and **Anon Public Key** (*Project Settings → API*).
 2. In your Vercel project → **Settings → Environment Variables**, add:
    - `SUPABASE_URL`

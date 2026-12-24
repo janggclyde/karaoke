@@ -6,7 +6,7 @@ import cors from 'cors';
 import express from 'express';
 import QRCode from 'qrcode';
 import { Server as SocketIOServer } from 'socket.io';
-import type { SongCategory, SoundboardClip } from '../shared/types.js';
+import type { SongCategory, SoundboardClip, VocalTelemetry } from '../shared/types.js';
 import {
   deleteSong,
   getAllSongsCached,
@@ -304,10 +304,22 @@ io.on('connection', (socket) => {
     }
   );
 
-  // TV player lifecycle events
-  socket.on('tv:song-ended', (payload?: { micEnergy?: number | null }) => {
-    engine.finishCurrentSong(payload?.micEnergy ?? null);
+  // TV player & real-time vocal microphone telemetry events
+  socket.on('tv:mic-telemetry', (payload: VocalTelemetry) => {
+    if (payload?.queueId) {
+      engine.updateMicTelemetry(payload);
+    }
   });
+
+  socket.on(
+    'tv:song-ended',
+    (payload?: { micTelemetry?: VocalTelemetry | null; micEnergy?: number | null }) => {
+      engine.finishCurrentSong({
+        micTelemetry: payload?.micTelemetry ?? null,
+        micEnergy: payload?.micEnergy ?? null,
+      });
+    }
+  );
 
   socket.on(
     'tv:youtube-error',
@@ -324,8 +336,17 @@ io.on('connection', (socket) => {
 
   // Host-only controls
   socket.on('host:toggle-pause', () => engine.togglePause());
-  socket.on('host:skip', (payload?: { showScore?: boolean; micEnergy?: number | null }) =>
-    engine.skipSong(Boolean(payload?.showScore), payload?.micEnergy ?? null)
+  socket.on(
+    'host:skip',
+    (payload?: {
+      showScore?: boolean;
+      micTelemetry?: VocalTelemetry | null;
+      micEnergy?: number | null;
+    }) =>
+      engine.skipSong(Boolean(payload?.showScore), {
+        micTelemetry: payload?.micTelemetry ?? null,
+        micEnergy: payload?.micEnergy ?? null,
+      })
   );
   socket.on('host:replay', () => engine.replaySong());
   socket.on('host:remove-queue', (payload: { queueId: string }) => {

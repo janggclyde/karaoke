@@ -31,12 +31,6 @@ class VideokeSoundEngine {
   private idleBgmRunning = false;
   private bgmStep = 0;
 
-  // Optional PC Microphone Activity Meter
-  private micStream: MediaStream | null = null;
-  private micAnalyser: AnalyserNode | null = null;
-  private micSampleTimer: number | null = null;
-  private micEnergySamples: number[] = [];
-
   unlock(): void {
     if (!this.ctx) {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -193,6 +187,22 @@ class VideokeSoundEngine {
     }
 
     this.isSpeaking = false;
+  }
+
+  playScoreRollTick(progress0to1: number): void {
+    this.unlock();
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    const clamped = Math.max(0, Math.min(1, progress0to1));
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(540 + clamped * 440, now);
+    gain.gain.setValueAtTime(0.065, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.036);
+    osc.connect(gain).connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.042);
   }
 
   playScoreFanfare(tier: ScoreTier): void {
@@ -418,74 +428,6 @@ class VideokeSoundEngine {
         clearInterval(this.idleBgmTimer);
         this.idleBgmTimer = null;
       }
-    }
-  }
-
-  async startMicSampling(): Promise<boolean> {
-    this.micEnergySamples = [];
-    if (this.micStream && this.micAnalyser) {
-      this.beginMicPoll();
-      return true;
-    }
-    try {
-      this.unlock();
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      if (!this.ctx) return false;
-      const source = this.ctx.createMediaStreamSource(stream);
-      const analyser = this.ctx.createAnalyser();
-      analyser.fftSize = 512;
-      source.connect(analyser);
-      this.micStream = stream;
-      this.micAnalyser = analyser;
-      this.beginMicPoll();
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  private beginMicPoll(): void {
-    if (this.micSampleTimer !== null) clearInterval(this.micSampleTimer);
-    if (!this.micAnalyser) return;
-    const data = new Uint8Array(this.micAnalyser.frequencyBinCount);
-    this.micSampleTimer = window.setInterval(() => {
-      if (!this.micAnalyser) return;
-      this.micAnalyser.getByteTimeDomainData(data);
-      let sum = 0;
-      for (let i = 0; i < data.length; i++) {
-        const v = (data[i] - 128) / 128;
-        sum += v * v;
-      }
-      const rms = Math.sqrt(sum / data.length);
-      this.micEnergySamples.push(Math.min(100, rms * 420));
-    }, 250);
-  }
-
-  stopAndComputeMicEnergy(): number | null {
-    if (this.micSampleTimer !== null) {
-      clearInterval(this.micSampleTimer);
-      this.micSampleTimer = null;
-    }
-    if (this.micEnergySamples.length < 4) return null;
-    const activeSamples = this.micEnergySamples.filter((v) => v > 5);
-    const activeRatio = activeSamples.length / this.micEnergySamples.length;
-    const avgActive =
-      activeSamples.length > 0
-        ? activeSamples.reduce((a, b) => a + b, 0) / activeSamples.length
-        : 0;
-    this.micEnergySamples = [];
-    return Math.round(Math.min(100, activeRatio * 65 + avgActive * 0.55));
-  }
-
-  releaseMic(): void {
-    if (this.micSampleTimer !== null) {
-      clearInterval(this.micSampleTimer);
-      this.micSampleTimer = null;
-    }
-    if (this.micStream) {
-      this.micStream.getTracks().forEach((t) => t.stop());
-      this.micStream = null;
-      this.micAnalyser = null;
     }
   }
 }

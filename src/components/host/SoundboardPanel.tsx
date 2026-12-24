@@ -45,7 +45,10 @@ const CLIPS: Array<{
 
 export function SoundboardPanel({ socket }: SoundboardPanelProps) {
   return (
-    <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4">
+    <div
+      style={{ animationDelay: '70ms' }}
+      className="animate-fade-up glass-panel border border-slate-800 rounded-2xl p-4"
+    >
       <div className="flex items-center gap-2 font-osd text-sm font-bold text-yellow-300 tracking-wider uppercase mb-3">
         <Sparkles className="w-4 h-4" />
         PARTY SOUNDBOARD SFX (PLAYS LIVE ON TV)
@@ -55,9 +58,11 @@ export function SoundboardPanel({ socket }: SoundboardPanelProps) {
           <button
             key={c.id}
             onClick={() => socket.emit('host:sfx', { clip: c.id })}
-            className={`px-4 py-3 rounded-xl bg-gradient-to-b border text-left transition-all active:scale-95 ${c.cls}`}
+            className={`group px-4 py-3 rounded-xl bg-gradient-to-b border text-left transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg active:translate-y-0 active:scale-95 ${c.cls}`}
           >
-            <div className="text-xl leading-none mb-1">{c.emoji}</div>
+            <div className="text-xl leading-none mb-1 inline-block group-hover:scale-115 transition-transform duration-200">
+              {c.emoji}
+            </div>
             <div className="font-osd font-bold text-sm tracking-wider">{c.label}</div>
             <div className="text-[11px] opacity-75">{c.sub}</div>
           </button>

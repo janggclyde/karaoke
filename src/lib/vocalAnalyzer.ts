@@ -1,0 +1,602 @@
+import Meyda from 'meyda';
+import { PitchDetector } from 'pitchy';
+import type { VocalTelemetry } from '../../shared/types';
+
+const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'] as const;
+
+// Krumhansl-Kessler Major & Minor pitch-class profiles for real-time diatonic key estimation
+const MAJOR_PROFILE = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
+const MINOR_PROFILE = [6.33, 2.68, 3.52, 5.38, 2.6, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
+
+const FRAME_SIZE = 2048;
+const POLL_INTERVAL_MS = 55; // ~18 Hz DSP frame rate
+const MIC_DEVICE_STORAGE_KEY = 'videoke_mic_device_id';
+
+export interface AudioInputDevice {
+  deviceId: string;
+  label: string;
+}
+
+function median(values: number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
+}
+
+function midiToNoteName(midiRounded: number): string {
+  const pc = ((midiRounded % 12) + 12) % 12;
+  const octave = Math.floor(midiRounded / 12) - 1;
+  return `${NOTE_NAMES[pc]}${octave}`;
+}
+
+/**
+ * Estimates the singer's musical key and tonal scale consistency (0..100)
+ * by correlating accumulated 12-pitch-class vocal energy against all 24 Major/Minor keys.
+ */
+function estimateKeyConsistency(pitchClassHist: Float64Array): {
+  keyName: string | null;
+  consistencyScore: number;
+} {
+  let totalEnergy = 0;
+  for (let i = 0; i < 12; i++) totalEnergy += pitchClassHist[i];
+  if (totalEnergy < 1.5) {
+    return { keyName: null, consistencyScore: 76 };
+  }
+
+  let bestCorr = -1;
+  let bestKey = 'C Major';
+  let bestInScaleRatio = 0.7;
+
+  const majorIntervals = [0, 2, 4, 5, 7, 9, 11];
+  const minorIntervals = [0, 2, 3, 5, 7, 8, 10, 11]; // includes harmonic 7th
+
+  const meanX = totalEnergy / 12;
+
+  for (let root = 0; root < 12; root++) {
+    for (const mode of ['Major', 'Minor'] as const) {
+      const profile = mode === 'Major' ? MAJOR_PROFILE : MINOR_PROFILE;
+      const meanY = profile.reduce((a, b) => a + b, 0) / 12;
+
+      let num = 0;
+      let denX = 0;
+      let denY = 0;
+      for (let i = 0; i < 12; i++) {
+        const x = pitchClassHist[(root + i) % 12] - meanX;
+        const y = profile[i] - meanY;
+        num += x * y;
+        denX += x * x;
+        denY += y * y;
+      }
+      const corr = denX > 0 && denY > 0 ? num / Math.sqrt(denX * denY) : 0;
+
+      const scaleSet = mode === 'Major' ? majorIntervals : minorIntervals;
+      let inScaleEnergy = 0;
+      for (const offset of scaleSet) {
+        inScaleEnergy += pitchClassHist[(root + offset) % 12];
+      }
+      const inScaleRatio = inScaleEnergy / totalEnergy;
+
+      if (corr > bestCorr) {
+        bestCorr = corr;
+        bestKey = `${NOTE_NAMES[root]} ${mode}`;
+        bestInScaleRatio = inScaleRatio;
+      }
+    }
+  }
+
+  // Blend Pearson key correlation (0..1) + diatonic in-scale energy ratio (0.55..1.0)
+  const normCorr = Math.max(0, Math.min(1, (bestCorr + 0.1) / 0.85));
+  const normScale = Math.max(0, Math.min(1, (bestInScaleRatio - 0.45) / 0.45));
+  const score = Math.round((normCorr * 0.45 + normScale * 0.55) * 100);
+  return { keyName: bestKey, consistencyScore: Math.max(35, Math.min(100, score)) };
+}
+
+export class RealtimeVocalAnalyzer {
+  private ctx: AudioContext | null = null;
+  private stream: MediaStream | null = null;
+  private sourceNode: MediaStreamAudioSourceNode | null = null;
+  private hpFilter: BiquadFilterNode | null = null;
+  private presenceFilter: BiquadFilterNode | null = null;
+  private lpFilter: BiquadFilterNode | null = null;
+  private analyser: AnalyserNode | null = null;
+  private detector: PitchDetector<Float32Array> = PitchDetector.forFloat32Array(FRAME_SIZE);
+  private frameBuffer = new Float32Array(FRAME_SIZE);
+  private pollTimer: number | null = null;
+
+  private activeQueueId = '';
+  private paused = false;
+  private micConnected = false;
+  private permissionError: string | null = null;
+  private selectedDeviceId: string = localStorage.getItem(MIC_DEVICE_STORAGE_KEY) ?? '';
+
+  // Live instantaneous state
+  private liveLevel = 0;
+  private livePitchHz: number | null = null;
+  private liveNote: string | null = null;
+  private liveClarity = 0;
+  private liveInTune = false;
+
+  // Adaptive room noise floor (RMS)
+  private noiseFloorRms = 0.0045;
+
+  // Song-scoped DSP accumulators
+  private lastTickAt = 0;
+  private elapsedSec = 0;
+  private voicedSec = 0;
+  private currentPhraseSec = 0;
+  private sustainedVoicedSec = 0; // voiced time inside smooth phrases >= 0.3s
+  private phraseCount = 0;
+  private recentMidiWindow: number[] = [];
+
+  private pitchFrameWeightSum = 0;
+  private pitchFrameQualitySum = 0;
+  private stabilityWeightSum = 0;
+  private stabilityScoreSum = 0;
+  private snrDbSum = 0;
+  private voicedFrameCount = 0;
+  private pitchClassHist = new Float64Array(12);
+
+  private listeners = new Set<(telemetry: VocalTelemetry) => void>();
+
+  constructor() {
+    this.detector.clarityThreshold = 0.72;
+    this.detector.minVolumeDecibels = -46;
+  }
+
+  subscribe(fn: (telemetry: VocalTelemetry) => void): () => void {
+    this.listeners.add(fn);
+    return () => {
+      this.listeners.delete(fn);
+    };
+  }
+
+  getSelectedDeviceId(): string {
+    return this.selectedDeviceId;
+  }
+
+  getPermissionError(): string | null {
+    return this.permissionError;
+  }
+
+  isConnected(): boolean {
+    return this.micConnected;
+  }
+
+  async listDevices(): Promise<AudioInputDevice[]> {
+    if (!navigator.mediaDevices?.enumerateDevices) return [];
+    try {
+      const all = await navigator.mediaDevices.enumerateDevices();
+      return all
+        .filter((d) => d.kind === 'audioinput')
+        .map((d, idx) => ({
+          deviceId: d.deviceId,
+          label: d.label || `Microphone ${idx + 1}`,
+        }));
+    } catch {
+      return [];
+    }
+  }
+
+  async selectDevice(deviceId: string): Promise<boolean> {
+    this.selectedDeviceId = deviceId;
+    if (deviceId) {
+      localStorage.setItem(MIC_DEVICE_STORAGE_KEY, deviceId);
+    } else {
+      localStorage.removeItem(MIC_DEVICE_STORAGE_KEY);
+    }
+    if (this.stream) {
+      this.stopStreamOnly();
+      return this.ensureStream();
+    }
+    return true;
+  }
+
+  /**
+   * Starts or attaches the real-time vocal analyzer to a specific queued song performance.
+   * Resets song accumulators cleanly whenever `queueId` changes.
+   */
+  async startForSong(queueId: string, isPaused: boolean): Promise<boolean> {
+    if (this.activeQueueId !== queueId) {
+      this.resetSongAccumulators(queueId);
+    }
+    this.paused = isPaused;
+
+    const ok = await this.ensureStream();
+    if (ok && this.pollTimer === null) {
+      this.lastTickAt = performance.now();
+      this.pollTimer = window.setInterval(() => this.processFrame(), POLL_INTERVAL_MS);
+    }
+    this.emitSnapshot();
+    return ok;
+  }
+
+  setPaused(isPaused: boolean): void {
+    if (this.paused !== isPaused) {
+      this.paused = isPaused;
+      this.lastTickAt = performance.now();
+      this.currentPhraseSec = 0;
+      this.recentMidiWindow = [];
+      this.emitSnapshot();
+    }
+  }
+
+  resetForReplay(): void {
+    if (this.activeQueueId) {
+      this.resetSongAccumulators(this.activeQueueId);
+      this.emitSnapshot();
+    }
+  }
+
+  private resetSongAccumulators(queueId: string): void {
+    this.activeQueueId = queueId;
+    this.lastTickAt = performance.now();
+    this.elapsedSec = 0;
+    this.voicedSec = 0;
+    this.currentPhraseSec = 0;
+    this.sustainedVoicedSec = 0;
+    this.phraseCount = 0;
+    this.recentMidiWindow = [];
+    this.pitchFrameWeightSum = 0;
+    this.pitchFrameQualitySum = 0;
+    this.stabilityWeightSum = 0;
+    this.stabilityScoreSum = 0;
+    this.snrDbSum = 0;
+    this.voicedFrameCount = 0;
+    this.pitchClassHist.fill(0);
+    this.livePitchHz = null;
+    this.liveNote = null;
+    this.liveClarity = 0;
+    this.liveInTune = false;
+  }
+
+  private async ensureStream(): Promise<boolean> {
+    if (this.stream && this.analyser && this.ctx) {
+      if (this.ctx.state === 'suspended') {
+        await this.ctx.resume().catch(() => {});
+      }
+      this.micConnected = true;
+      return true;
+    }
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+      this.micConnected = false;
+      this.permissionError = 'Microphone API unavailable in this browser';
+      return false;
+    }
+
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!this.ctx) {
+        this.ctx = new AudioCtx();
+      }
+      if (this.ctx.state === 'suspended') {
+        await this.ctx.resume().catch(() => {});
+      }
+
+      const audioConstraints: MediaTrackConstraints = {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+        channelCount: 1,
+      };
+      if (this.selectedDeviceId) {
+        audioConstraints.deviceId = { ideal: this.selectedDeviceId };
+      }
+
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
+      const source = this.ctx.createMediaStreamSource(stream);
+
+      // Vocal Band-Pass Filter Chain (85 Hz - 3800 Hz + vocal presence boost)
+      // Isolates human singing fundamentals & harmonics while rejecting rumble/hiss.
+      const hp = this.ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = 85;
+      hp.Q.value = 0.707;
+
+      const presence = this.ctx.createBiquadFilter();
+      presence.type = 'peaking';
+      presence.frequency.value = 1800;
+      presence.Q.value = 1.0;
+      presence.gain.value = 2.5;
+
+      const lp = this.ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 3800;
+      lp.Q.value = 0.707;
+
+      const analyser = this.ctx.createAnalyser();
+      analyser.fftSize = FRAME_SIZE;
+      analyser.smoothingTimeConstant = 0.2;
+
+      source.connect(hp);
+      hp.connect(presence);
+      presence.connect(lp);
+      lp.connect(analyser);
+
+      this.stream = stream;
+      this.sourceNode = source;
+      this.hpFilter = hp;
+      this.presenceFilter = presence;
+      this.lpFilter = lp;
+      this.analyser = analyser;
+      this.micConnected = true;
+      this.permissionError = null;
+      return true;
+    } catch (err) {
+      this.micConnected = false;
+      this.permissionError =
+        err instanceof Error ? err.message : 'Microphone permission denied';
+      return false;
+    }
+  }
+
+  private processFrame(): void {
+    if (!this.analyser || !this.ctx) return;
+
+    const now = performance.now();
+    const dt = Math.min(0.25, Math.max(0.01, (now - this.lastTickAt) / 1000));
+    this.lastTickAt = now;
+
+    this.analyser.getFloatTimeDomainData(this.frameBuffer);
+    const sampleRate = this.ctx.sampleRate;
+
+    // 1. Meyda Spectral & Loudness Feature Extraction
+    Meyda.bufferSize = FRAME_SIZE;
+    Meyda.sampleRate = sampleRate;
+    const features = Meyda.extract(
+      ['rms', 'spectralFlatness', 'spectralCentroid', 'zcr', 'chroma'],
+      this.frameBuffer
+    );
+
+    const rms = features?.rms ?? 0;
+    const flatness = features?.spectralFlatness ?? 1;
+    const chroma = features?.chroma;
+
+    // 2. Pitchy McLeod Pitch Method (MPM) Fundamental Frequency + Harmonic Clarity
+    const [pitchHz, clarity] = this.detector.findPitch(this.frameBuffer, sampleRate);
+
+    // Smooth visual VU level (0..100) using perceptual dBFS curve
+    const db = 20 * Math.log10(Math.max(1e-5, rms));
+    const targetLevel = Math.max(0, Math.min(100, Math.round(((db + 52) / 42) * 100)));
+    this.liveLevel = Math.round(this.liveLevel * 0.45 + targetLevel * 0.55);
+
+    // Update adaptive room noise floor during unvoiced/quiet frames
+    const isHumanPitchRange = pitchHz >= 75 && pitchHz <= 1100;
+    const looksQuietOrNoise = rms < this.noiseFloorRms * 1.45 || clarity < 0.45;
+    if (looksQuietOrNoise) {
+      const alpha = rms < this.noiseFloorRms ? 0.14 : 0.015;
+      this.noiseFloorRms = Math.max(
+        0.002,
+        Math.min(0.035, this.noiseFloorRms * (1 - alpha) + rms * alpha)
+      );
+    }
+
+    // Voiced Human Singing Gate: above adaptive noise floor + clear harmonic pitch + non-flat spectrum
+    const snrRatio = rms / Math.max(0.002, this.noiseFloorRms);
+    const isVoiced =
+      isHumanPitchRange &&
+      clarity >= 0.7 &&
+      snrRatio >= 1.85 &&
+      rms >= 0.004 &&
+      flatness < 0.44;
+
+    if (isVoiced) {
+      const rawMidi = 69 + 12 * Math.log2(pitchHz / 440);
+      this.recentMidiWindow.push(rawMidi);
+      if (this.recentMidiWindow.length > 5) {
+        this.recentMidiWindow.shift();
+      }
+      const smoothedMidi = median(this.recentMidiWindow);
+      const nearestMidi = Math.round(smoothedMidi);
+      const centsOff = Math.abs(smoothedMidi - nearestMidi) * 100; // 0..50 cents
+
+      this.livePitchHz = Math.round(pitchHz * 10) / 10;
+      this.liveNote = midiToNoteName(nearestMidi);
+      this.liveClarity = Number(clarity.toFixed(2));
+      this.liveInTune = centsOff <= 28 && clarity >= 0.78;
+
+      if (!this.paused) {
+        this.elapsedSec += dt;
+        this.voicedSec += dt;
+        this.voicedFrameCount++;
+
+        const prevPhrase = this.currentPhraseSec;
+        this.currentPhraseSec += dt;
+        if (prevPhrase < 0.28 && this.currentPhraseSec >= 0.28) {
+          this.phraseCount++;
+        }
+        if (this.currentPhraseSec >= 0.28) {
+          this.sustainedVoicedSec += dt;
+        }
+
+        // Semitone intonation quality (vibrato-tolerant: <= 14 cents = 100%, 50 cents = 38%)
+        const centScore =
+          centsOff <= 14 ? 100 : Math.max(38, 100 - ((centsOff - 14) / 36) * 62);
+        const clarityScore = Math.max(40, Math.min(100, ((clarity - 0.68) / 0.28) * 100));
+        const frameQuality = centScore * 0.62 + clarityScore * 0.38;
+
+        const weight = Math.min(2.0, 0.6 + clarity);
+        this.pitchFrameQualitySum += frameQuality * weight;
+        this.pitchFrameWeightSum += weight;
+
+        // Short-window pitch steadiness (penalizes wild random cracking while rewarding held notes & smooth melody steps)
+        if (this.recentMidiWindow.length >= 3) {
+          const prev = this.recentMidiWindow[this.recentMidiWindow.length - 2];
+          const stepSemitones = Math.abs(rawMidi - prev);
+          const stepStability =
+            stepSemitones <= 0.65
+              ? 100
+              : stepSemitones <= 2.5
+                ? 88
+                : stepSemitones <= 5
+                  ? 72
+                  : 45;
+          this.stabilityScoreSum += stepStability * dt;
+          this.stabilityWeightSum += dt;
+        }
+
+        // Accumulate 12-pitch-class histogram (Pitchy fundamental + Meyda chroma harmonics)
+        const pc = ((nearestMidi % 12) + 12) % 12;
+        this.pitchClassHist[pc] += dt * clarity * 1.4;
+        if (Array.isArray(chroma) && chroma.length === 12) {
+          for (let c = 0; c < 12; c++) {
+            this.pitchClassHist[c] += (chroma[c] ?? 0) * dt * 0.25;
+          }
+        }
+
+        const snrDb = Math.min(30, Math.max(3, 20 * Math.log10(snrRatio)));
+        this.snrDbSum += snrDb;
+      }
+    } else {
+      this.livePitchHz = null;
+      this.liveNote = null;
+      this.liveClarity = 0;
+      this.liveInTune = false;
+      this.currentPhraseSec = 0;
+      if (this.recentMidiWindow.length > 0) {
+        this.recentMidiWindow.shift();
+      }
+      if (!this.paused) {
+        this.elapsedSec += dt;
+      }
+    }
+
+    this.emitSnapshot();
+  }
+
+  getTelemetry(): VocalTelemetry {
+    const framePitchAvg =
+      this.pitchFrameWeightSum > 0
+        ? this.pitchFrameQualitySum / this.pitchFrameWeightSum
+        : 0;
+    const { keyName, consistencyScore } = estimateKeyConsistency(this.pitchClassHist);
+
+    // 1. Pitch & Intonation Accuracy (0..100): semitone accuracy + clarity + diatonic key lock
+    const pitchAccuracy =
+      this.voicedSec < 0.25
+        ? 0
+        : Math.round(
+            Math.max(
+              0,
+              Math.min(100, framePitchAvg * 0.68 + consistencyScore * 0.32)
+            )
+          );
+
+    // 2. Sustain & Phrasing Flow (0..100): sustained phrase ratio + note stability
+    const sustainedRatio =
+      this.voicedSec > 0 ? Math.min(1, this.sustainedVoicedSec / this.voicedSec) : 0;
+    const stabilityAvg =
+      this.stabilityWeightSum > 0
+        ? this.stabilityScoreSum / this.stabilityWeightSum
+        : framePitchAvg;
+    const sustainAndFlow =
+      this.voicedSec < 0.25
+        ? 0
+        : Math.round(
+            Math.max(
+              0,
+              Math.min(100, sustainedRatio * 100 * 0.52 + stabilityAvg * 0.48)
+            )
+          );
+
+    // 3. Voice Projection & Presence (0..100): vocal SNR above noise floor + song participation
+    // Karaoke songs include instrumental intros, interludes, and outros, so singing >= 32% of
+    // active elapsed time earns 100% participation credit.
+    const avgSnrDb =
+      this.voicedFrameCount > 0 ? this.snrDbSum / this.voicedFrameCount : 0;
+    const snrScore = Math.max(0, Math.min(100, ((avgSnrDb - 3) / 16) * 100));
+    const effectiveElapsed = Math.max(1, this.elapsedSec);
+    const targetVoicedRatio = effectiveElapsed < 12 ? 0.22 : 0.32;
+    const participationScore = Math.max(
+      0,
+      Math.min(100, (this.voicedSec / (effectiveElapsed * targetVoicedRatio)) * 100)
+    );
+    const voiceProjection =
+      this.voicedSec < 0.2
+        ? 0
+        : Math.round(
+            Math.max(0, Math.min(100, snrScore * 0.45 + participationScore * 0.55))
+          );
+
+    return {
+      queueId: this.activeQueueId,
+      micConnected: this.micConnected,
+      level: this.liveLevel,
+      pitchHz: this.livePitchHz,
+      note: this.liveNote,
+      clarity: this.liveClarity,
+      inTune: this.liveInTune,
+      voicedSec: Number(this.voicedSec.toFixed(2)),
+      elapsedSec: Number(this.elapsedSec.toFixed(2)),
+      pitchAccuracy,
+      sustainAndFlow,
+      voiceProjection,
+      detectedKey: keyName,
+      updatedAt: Date.now(),
+    };
+  }
+
+  private emitSnapshot(): void {
+    if (this.listeners.size === 0) return;
+    const snap = this.getTelemetry();
+    for (const fn of this.listeners) {
+      fn(snap);
+    }
+  }
+
+  /**
+   * Stops song polling & returns the final telemetry snapshot for scoring,
+   * while keeping the MediaStream warm so the next song starts with zero mic prompt delay.
+   */
+  finalizeSong(expectedQueueId?: string): VocalTelemetry | null {
+    if (this.pollTimer !== null) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
+    this.liveLevel = 0;
+    this.livePitchHz = null;
+    this.liveNote = null;
+    this.liveInTune = false;
+
+    if (!this.micConnected || !this.activeQueueId) return null;
+    if (expectedQueueId && this.activeQueueId !== expectedQueueId) return null;
+    return this.getTelemetry();
+  }
+
+  private stopStreamOnly(): void {
+    if (this.sourceNode) {
+      try {
+        this.sourceNode.disconnect();
+      } catch {
+        // ignore
+      }
+      this.sourceNode = null;
+    }
+    if (this.stream) {
+      this.stream.getTracks().forEach((t) => t.stop());
+      this.stream = null;
+    }
+    this.analyser = null;
+    this.hpFilter = null;
+    this.presenceFilter = null;
+    this.lpFilter = null;
+    this.micConnected = false;
+  }
+
+  release(): void {
+    if (this.pollTimer !== null) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
+    this.stopStreamOnly();
+    this.liveLevel = 0;
+    this.livePitchHz = null;
+    this.liveNote = null;
+    this.liveInTune = false;
+  }
+}
+
+export const vocalAnalyzer = new RealtimeVocalAnalyzer();

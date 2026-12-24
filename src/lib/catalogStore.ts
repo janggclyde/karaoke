@@ -140,6 +140,9 @@ export function allocateNextCloudCode(songs: Song[], category: SongCategory): st
     if (n >= base && n <= ceiling && n > maxInCat) maxInCat = n;
   }
   let candidate = maxInCat + 1;
+  if (candidate > ceiling) {
+    candidate = 60001;
+  }
   while (used.has(String(candidate).padStart(5, '0'))) candidate++;
   return String(candidate).padStart(5, '0');
 }

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ArrowUpToLine,
   ExternalLink,
@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import type { KaraokeState, SoundboardClip } from '../../../shared/types';
 import type { KaraokeTransport } from '../../lib/socket';
+import { vocalAnalyzer, type AudioInputDevice } from '../../lib/vocalAnalyzer';
 
 interface TvHostDrawerProps {
   open: boolean;
@@ -38,6 +39,13 @@ export function TvHostDrawer({
 }: TvHostDrawerProps) {
   const [quickCode, setQuickCode] = useState('');
   const [quickSinger, setQuickSinger] = useState('');
+  const [micDevices, setMicDevices] = useState<AudioInputDevice[]>([]);
+  const [selectedMicId, setSelectedMicId] = useState(() => vocalAnalyzer.getSelectedDeviceId());
+
+  useEffect(() => {
+    if (!open) return;
+    void vocalAnalyzer.listDevices().then(setMicDevices);
+  }, [open, state.micScoringEnabled]);
 
   if (!open) return null;
 
@@ -64,8 +72,8 @@ export function TvHostDrawer({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex">
-      <div className="w-[380px] max-w-[92vw] h-full bg-slate-950/96 border-r-2 border-yellow-400/70 shadow-2xl flex flex-col overflow-hidden text-white">
+    <div className="fixed inset-0 z-50 flex animate-fade-in">
+      <div className="w-[380px] max-w-[92vw] h-full glass-panel border-r-2 border-yellow-400/70 shadow-2xl flex flex-col overflow-hidden text-white animate-drawer-in">
         {/* Header */}
         <div className="px-4 py-3 bg-slate-900 border-b border-slate-800 flex items-center justify-between">
           <div>
@@ -186,12 +194,12 @@ export function TvHostDrawer({
                 onClick={() => socket.emit('host:toggle-mic-scoring')}
                 className={`px-3 py-2 rounded-lg border flex items-center justify-center gap-1.5 ${
                   state.micScoringEnabled
-                    ? 'bg-rose-950/70 border-rose-400/60 text-rose-200'
+                    ? 'bg-lime-950/70 border-lime-400/60 text-lime-200'
                     : 'bg-slate-900 border-slate-700 text-slate-400'
                 }`}
               >
                 <Mic className="w-4 h-4" />
-                PC Mic Score: {state.micScoringEnabled ? 'ON' : 'OFF'}
+                Mic Score: {state.micScoringEnabled ? 'ON' : 'OFF'}
               </button>
               <button
                 onClick={toggleFullscreen}
@@ -201,6 +209,31 @@ export function TvHostDrawer({
                 Fullscreen [F]
               </button>
             </div>
+
+            {/* TV Microphone Input Selector */}
+            {state.micScoringEnabled && micDevices.length > 0 && (
+              <div className="bg-slate-900/90 border border-slate-800 rounded-xl px-3 py-2 space-y-1">
+                <label className="block text-[10px] font-osd tracking-wider text-lime-300 uppercase">
+                  Vocal Microphone Input (Pitchy + Meyda DSP)
+                </label>
+                <select
+                  value={selectedMicId}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    setSelectedMicId(id);
+                    void vocalAnalyzer.selectDevice(id);
+                  }}
+                  className="w-full px-2 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white outline-none focus:border-yellow-400"
+                >
+                  <option value="">System Default Microphone</option>
+                  {micDevices.map((d) => (
+                    <option key={d.deviceId} value={d.deviceId}>
+                      {d.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
 
           {/* Soundboard SFX */}

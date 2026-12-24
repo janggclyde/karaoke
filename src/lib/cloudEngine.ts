@@ -1,15 +1,16 @@
 import { createClient, type RealtimeChannel, type SupabaseClient } from '@supabase/supabase-js';
+import { computeSynchronizedScore } from '../../shared/scoring';
 import type {
   HallOfFameEntry,
   KaraokeState,
   QueueItem,
   ReserveResponse,
   ScoreResult,
-  ScoreTier,
   Song,
   SongCategory,
   SoundboardClip,
   TvToast,
+  VocalTelemetry,
   VoiceClip,
 } from '../../shared/types';
 import {
@@ -23,7 +24,7 @@ import {
 
 const DIGIT_LOCK_MS = 5000;
 const INTRO_DURATION_MS = 3200;
-const SCORE_DURATION_MS = 7800;
+const SCORE_DURATION_MS = 8400;
 const HOF_KEY = 'videoke_cloud_hof_v1';
 const ROOM_STORAGE_KEY = 'videoke_cloud_room_code';
 
@@ -91,79 +92,6 @@ export function resolveRoomCode(createIfMissing: boolean): string {
   return '';
 }
 
-const SCORE_REMARKS: Record<ScoreTier, string[]> = {
-  superstar: [
-    'CONGRATULATIONS! YOU ARE A SUPERSTAR!',
-    'BRAVO! WORLD-CLASS PERFORMANCE!',
-    'STANDING OVATION! PINOY SINGING CHAMPION!',
-    'UNBELIEVABLE! PLATINUM GRAND WINNER!',
-  ],
-  great: [
-    'GREAT PERFORMANCE! BRAVO!',
-    'AWESOME VOICE! THE CROWD LOVES YOU!',
-    'AMAZING! YOU SING LIKE A PRO!',
-    'FANTASTIC! ENCORE! ENCORE!',
-  ],
-  good: [
-    'GOOD JOB! KEEP ON SINGING!',
-    'WELL DONE! THAT WAS FUN!',
-    'NICE PERFORMANCE! WARMING UP!',
-    'SOLID SINGING! PASS THE MIC!',
-  ],
-  try_again: [
-    'NICE TRY! SING ANOTHER SONG!',
-    'PRACTICE MAKES PERFECT! ONE MORE!',
-    'GOOD EFFORT! TRY YOUR FAVORITE HIT!',
-  ],
-};
-
-function computeClassicScore(micEnergy?: number | null): {
-  score: number;
-  tier: ScoreTier;
-  remark: string;
-  voiceClip: VoiceClip;
-} {
-  const roll = Math.random();
-  let baseScore: number;
-  if (roll < 0.14) baseScore = 97 + Math.floor(Math.random() * 4);
-  else if (roll < 0.52) baseScore = 91 + Math.floor(Math.random() * 6);
-  else if (roll < 0.88) baseScore = 84 + Math.floor(Math.random() * 7);
-  else baseScore = 78 + Math.floor(Math.random() * 6);
-
-  let finalScore = baseScore;
-  if (typeof micEnergy === 'number' && !Number.isNaN(micEnergy)) {
-    const micAdjusted =
-      micEnergy < 10
-        ? 66 + Math.floor(Math.random() * 10)
-        : Math.round(baseScore * 0.55 + Math.min(100, 74 + micEnergy * 0.28) * 0.45);
-    finalScore = Math.max(65, Math.min(100, micAdjusted));
-  }
-
-  let tier: ScoreTier;
-  let voiceClip: VoiceClip;
-  if (finalScore >= 95) {
-    tier = 'superstar';
-    voiceClip = 'superstar';
-  } else if (finalScore >= 89) {
-    tier = 'great';
-    voiceClip = 'great';
-  } else if (finalScore >= 82) {
-    tier = 'good';
-    voiceClip = 'good';
-  } else {
-    tier = 'try_again';
-    voiceClip = 'try-again';
-  }
-
-  const list = SCORE_REMARKS[tier];
-  return {
-    score: finalScore,
-    tier,
-    remark: list[Math.floor(Math.random() * list.length)],
-    voiceClip,
-  };
-}
-
 function loadHof(): HallOfFameEntry[] {
   try {
     const raw = JSON.parse(localStorage.getItem(HOF_KEY) || '[]') as HallOfFameEntry[];
@@ -227,7 +155,8 @@ export class CloudTvEngine {
       muted: false,
       qrVisibleDuringPlay: (localStorage.getItem('videoke_qr_play') ?? 'true') === 'true',
       idleBgmEnabled: (localStorage.getItem('videoke_idle_bgm') ?? 'false') === 'true',
-      micScoringEnabled: (localStorage.getItem('videoke_mic_score') ?? 'false') === 'true',
+      micScoringEnabled: (localStorage.getItem('videoke_mic_score') ?? 'true') === 'true',
+      micLive: null,
       selectedHostIp: roomCode,
       availableIps: [],
       serverPort: 443,
@@ -273,6 +202,7 @@ export class CloudTvEngine {
         'client:sync',
         'keypad:press',
         'queue:reserve',
+        'tv:mic-telemetry',
         'host:toggle-pause',
         'host:skip',
         'host:replay',
@@ -429,8 +359,17 @@ export class CloudTvEngine {
         }
         break;
       }
+      case 'tv:mic-telemetry': {
+        if (p && typeof p.queueId === 'string') {
+          this.updateMicTelemetry(p as unknown as VocalTelemetry);
+        }
+        break;
+      }
       case 'tv:song-ended': {
-        this.finishCurrentSong(typeof p.micEnergy === 'number' ? p.micEnergy : null);
+        this.finishCurrentSong({
+          micTelemetry: (p.micTelemetry as VocalTelemetry | null | undefined) ?? null,
+          micEnergy: typeof p.micEnergy === 'number' ? p.micEnergy : null,
+        });
         break;
       }
       case 'tv:youtube-error': {
@@ -445,7 +384,10 @@ export class CloudTvEngine {
         this.togglePause();
         break;
       case 'host:skip':
-        this.skipSong(Boolean(p.showScore), typeof p.micEnergy === 'number' ? p.micEnergy : null);
+        this.skipSong(Boolean(p.showScore), {
+          micTelemetry: (p.micTelemetry as VocalTelemetry | null | undefined) ?? null,
+          micEnergy: typeof p.micEnergy === 'number' ? p.micEnergy : null,
+        });
         break;
       case 'host:replay':
         this.replaySong();
@@ -490,6 +432,9 @@ export class CloudTvEngine {
         break;
       case 'host:toggle-mic-scoring':
         this.state.micScoringEnabled = !this.state.micScoringEnabled;
+        if (!this.state.micScoringEnabled) {
+          this.state.micLive = null;
+        }
         localStorage.setItem('videoke_mic_score', String(this.state.micScoringEnabled));
         this.broadcastState();
         break;
@@ -715,6 +660,7 @@ export class CloudTvEngine {
 
   private startNextSong(): void {
     this.clearTimers();
+    this.state.micLive = null;
     const next = this.state.queue.shift() ?? null;
     if (!next) {
       this.state.currentItem = null;
@@ -741,16 +687,36 @@ export class CloudTvEngine {
     }, INTRO_DURATION_MS);
   }
 
-  private finishCurrentSong(micEnergy?: number | null): void {
+  private updateMicTelemetry(telemetry: VocalTelemetry): void {
+    if (!this.state.micScoringEnabled || !this.state.currentItem) return;
+    if (telemetry.queueId !== this.state.currentItem.queueId) return;
+    if (this.state.phase === 'scoring' || this.state.phase === 'idle') return;
+    this.state.micLive = telemetry;
+    this.broadcastState();
+  }
+
+  private finishCurrentSong(options?: {
+    micTelemetry?: VocalTelemetry | null;
+    micEnergy?: number | null;
+  }): void {
     if (!this.state.currentItem || this.state.phase === 'scoring' || this.state.phase === 'idle') {
       return;
     }
     this.clearTimers();
 
     const finished = this.state.currentItem;
-    const { score, tier, remark, voiceClip } = computeClassicScore(
-      this.state.micScoringEnabled ? micEnergy : null
-    );
+    const candidateTelemetry =
+      options?.micTelemetry?.queueId === finished.queueId
+        ? options.micTelemetry
+        : this.state.micLive?.queueId === finished.queueId
+          ? this.state.micLive
+          : null;
+
+    const { score, tier, remark, voiceClip, breakdown } = computeSynchronizedScore({
+      micScoringEnabled: this.state.micScoringEnabled,
+      telemetry: candidateTelemetry,
+      legacyMicEnergy: options?.micEnergy ?? null,
+    });
 
     const scoreResult: ScoreResult = {
       song: finished.song,
@@ -759,6 +725,7 @@ export class CloudTvEngine {
       remark,
       tier,
       timestamp: Date.now(),
+      breakdown,
     };
 
     const newEntry: HallOfFameEntry = {
@@ -777,6 +744,7 @@ export class CloudTvEngine {
       .slice(0, 15);
     saveHof(nextHof);
 
+    this.state.micLive = null;
     this.state.lastScore = scoreResult;
     this.state.hallOfFame = nextHof;
     this.state.phase = 'scoring';
@@ -786,7 +754,7 @@ export class CloudTvEngine {
       if (this.state.phase === 'scoring' && this.state.lastScore?.timestamp === scoreResult.timestamp) {
         this.emitVoice(voiceClip);
       }
-    }, 1700);
+    }, 2250);
 
     this.scoreTimer = window.setTimeout(() => {
       if (this.state.phase === 'scoring' && this.state.lastScore?.timestamp === scoreResult.timestamp) {
@@ -795,7 +763,10 @@ export class CloudTvEngine {
     }, SCORE_DURATION_MS);
   }
 
-  private skipSong(showScore = false, micEnergy?: number | null): void {
+  private skipSong(
+    showScore = false,
+    options?: { micTelemetry?: VocalTelemetry | null; micEnergy?: number | null }
+  ): void {
     if (this.state.phase === 'scoring') {
       this.startNextSong();
       return;
@@ -805,7 +776,7 @@ export class CloudTvEngine {
       return;
     }
     if (showScore) {
-      this.finishCurrentSong(micEnergy);
+      this.finishCurrentSong(options);
     } else {
       this.emitToast({
         type: 'info',
@@ -835,6 +806,7 @@ export class CloudTvEngine {
   private replaySong(): void {
     if (!this.state.currentItem) return;
     if (this.state.phase === 'paused') this.state.phase = 'playing';
+    this.state.micLive = null;
     this.state.lastPlaybackCommand = 'replay';
     this.state.playbackCommandSeq++;
     this.state.songStartedAt = Date.now();

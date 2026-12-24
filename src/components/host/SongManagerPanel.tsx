@@ -337,7 +337,10 @@ export function SongManagerPanel({
   };
 
   return (
-    <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 space-y-4">
+    <div
+      style={{ animationDelay: '210ms' }}
+      className="animate-fade-up glass-panel border border-slate-800 rounded-2xl p-4 space-y-4"
+    >
       {/* Header Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
         <div className="flex items-center gap-2 font-osd text-base font-bold text-yellow-300 tracking-wider">
@@ -351,9 +354,9 @@ export function SongManagerPanel({
               setTab('browse');
               setPage(0);
             }}
-            className={`px-3 py-1.5 rounded-lg text-xs font-osd font-bold tracking-wider ${
+            className={`px-3 py-1.5 rounded-lg text-xs font-osd font-bold tracking-wider active:scale-95 transition-all duration-200 ${
               tab === 'browse'
-                ? 'bg-yellow-400 text-black'
+                ? 'bg-yellow-400 text-black shadow-[0_0_14px_rgba(250,204,21,0.35)]'
                 : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
             }`}
           >
@@ -361,9 +364,9 @@ export function SongManagerPanel({
           </button>
           <button
             onClick={() => setTab('youtube')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-osd font-bold tracking-wider flex items-center gap-1.5 ${
+            className={`px-3 py-1.5 rounded-lg text-xs font-osd font-bold tracking-wider flex items-center gap-1.5 active:scale-95 transition-all duration-200 ${
               tab === 'youtube'
-                ? 'bg-rose-500 text-white'
+                ? 'bg-rose-500 text-white shadow-[0_0_14px_rgba(244,63,94,0.35)]'
                 : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
             }`}
           >
@@ -375,9 +378,9 @@ export function SongManagerPanel({
                 setTab('local');
                 setPage(0);
               }}
-              className={`px-3 py-1.5 rounded-lg text-xs font-osd font-bold tracking-wider flex items-center gap-1.5 ${
+              className={`px-3 py-1.5 rounded-lg text-xs font-osd font-bold tracking-wider flex items-center gap-1.5 active:scale-95 transition-all duration-200 ${
                 tab === 'local'
-                  ? 'bg-emerald-500 text-black'
+                  ? 'bg-emerald-500 text-black shadow-[0_0_14px_rgba(16,185,129,0.35)]'
                   : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
               }`}
             >
@@ -389,7 +392,7 @@ export function SongManagerPanel({
 
       {statusMsg && (
         <div
-          className={`px-3.5 py-2.5 rounded-xl border text-xs font-semibold ${
+          className={`animate-fade-in px-3.5 py-2.5 rounded-xl border text-xs font-semibold ${
             statusMsg.ok
               ? 'bg-emerald-950/80 border-emerald-400/50 text-emerald-200'
               : 'bg-rose-950/80 border-rose-400/50 text-rose-200'
@@ -401,7 +404,7 @@ export function SongManagerPanel({
 
       {/* TAB 1 & TAB 3: Browse/Edit or Local Songs */}
       {(tab === 'browse' || tab === 'local') && (
-        <div className="space-y-3">
+        <div key={tab} className="space-y-3 animate-fade-in">
           {tab === 'local' && (
             <div className="flex flex-wrap items-center justify-between gap-3 bg-emerald-950/35 border border-emerald-500/35 rounded-xl p-3">
               <div className="text-xs text-emerald-100 space-y-0.5">
@@ -648,7 +651,7 @@ export function SongManagerPanel({
 
       {/* TAB 2: Add from YouTube Search / URL / Playlist */}
       {tab === 'youtube' && (
-        <div className="space-y-6">
+        <div className="space-y-6 animate-fade-in">
           {/* Direct YouTube Karaoke Search */}
           <div className="space-y-3">
             <div className="text-xs font-osd font-bold text-cyan-300 uppercase tracking-wider">

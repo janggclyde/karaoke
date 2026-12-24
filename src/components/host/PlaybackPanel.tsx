@@ -25,14 +25,14 @@ interface PlaybackPanelProps {
 export function PlaybackPanel({ state, socket, roomCode }: PlaybackPanelProps) {
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 animate-fade-up">
       {/* Now Playing + Playback Deck */}
-      <div className="lg:col-span-8 bg-slate-900/90 border border-slate-800 rounded-2xl p-5 flex flex-col justify-between gap-4">
+      <div className="lg:col-span-8 glass-panel border border-slate-800 rounded-2xl p-5 flex flex-col justify-between gap-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="flex items-center gap-2 text-xs font-osd font-bold tracking-widest uppercase">
               <span
-                className={`px-2 py-0.5 rounded-full ${
+                className={`px-2.5 py-0.5 rounded-full inline-flex items-center gap-1.5 transition-colors ${
                   state.phase === 'playing'
                     ? 'bg-lime-500/20 text-lime-300 border border-lime-400/50'
                     : state.phase === 'paused'
@@ -42,6 +42,13 @@ export function PlaybackPanel({ state, socket, roomCode }: PlaybackPanelProps) {
                         : 'bg-slate-800 text-slate-300 border border-slate-700'
                 }`}
               >
+                {state.phase === 'playing' && (
+                  <span className="flex items-end gap-0.5 h-2.5">
+                    <span className="w-0.5 bg-lime-300 rounded-full eq-bar-1" />
+                    <span className="w-0.5 bg-lime-300 rounded-full eq-bar-2" />
+                    <span className="w-0.5 bg-lime-300 rounded-full eq-bar-3" />
+                  </span>
+                )}
                 {state.phase.toUpperCase()}
               </span>
               {state.currentItem && (
@@ -57,7 +64,7 @@ export function PlaybackPanel({ state, socket, roomCode }: PlaybackPanelProps) {
             </div>
 
             {state.currentItem ? (
-              <div className="mt-2">
+              <div key={state.currentItem.queueId} className="mt-2 animate-fade-in">
                 <h2 className="text-2xl font-bold text-white truncate">
                   {state.currentItem.song.title}
                 </h2>
@@ -84,7 +91,7 @@ export function PlaybackPanel({ state, socket, roomCode }: PlaybackPanelProps) {
             href={roomCode ? `/tv?room=${encodeURIComponent(roomCode)}` : '/tv'}
             target="_blank"
             rel="noreferrer"
-            className="px-3.5 py-2 rounded-xl bg-yellow-400 hover:bg-yellow-300 text-black font-osd font-bold text-xs tracking-wider flex items-center gap-1.5 shrink-0"
+            className="px-3.5 py-2 rounded-xl bg-yellow-400 hover:bg-yellow-300 hover:-translate-y-0.5 active:scale-95 transition-all duration-200 text-black font-osd font-bold text-xs tracking-wider flex items-center gap-1.5 shrink-0 shadow-[0_0_18px_rgba(250,204,21,0.3)]"
           >
             OPEN /TV SCREEN <ExternalLink className="w-3.5 h-3.5" />
           </a>
@@ -95,7 +102,7 @@ export function PlaybackPanel({ state, socket, roomCode }: PlaybackPanelProps) {
           <button
             onClick={() => socket.emit('host:toggle-pause')}
             disabled={!state.currentItem || state.phase === 'scoring'}
-            className="py-3 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-slate-700 text-yellow-300 font-osd font-bold text-sm flex items-center justify-center gap-2"
+            className="py-3 rounded-xl bg-slate-800/90 hover:bg-slate-700 hover:border-yellow-400/50 hover:-translate-y-0.5 active:scale-95 transition-all duration-200 disabled:opacity-40 disabled:pointer-events-none border border-slate-700 text-yellow-300 font-osd font-bold text-sm flex items-center justify-center gap-2"
           >
             {state.phase === 'paused' ? (
               <>
@@ -111,7 +118,7 @@ export function PlaybackPanel({ state, socket, roomCode }: PlaybackPanelProps) {
           <button
             onClick={() => socket.emit('host:replay')}
             disabled={!state.currentItem || state.phase === 'scoring'}
-            className="py-3 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-slate-700 text-cyan-300 font-osd font-bold text-sm flex items-center justify-center gap-2"
+            className="py-3 rounded-xl bg-slate-800/90 hover:bg-slate-700 hover:border-cyan-400/50 hover:-translate-y-0.5 active:scale-95 transition-all duration-200 disabled:opacity-40 disabled:pointer-events-none border border-slate-700 text-cyan-300 font-osd font-bold text-sm flex items-center justify-center gap-2"
           >
             <RotateCcw className="w-4 h-4" /> REPLAY
           </button>
@@ -119,7 +126,7 @@ export function PlaybackPanel({ state, socket, roomCode }: PlaybackPanelProps) {
           <button
             onClick={() => socket.emit('host:skip', { showScore: false })}
             disabled={!state.currentItem && state.queue.length === 0}
-            className="py-3 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-slate-700 text-orange-300 font-osd font-bold text-sm flex items-center justify-center gap-2"
+            className="py-3 rounded-xl bg-slate-800/90 hover:bg-slate-700 hover:border-orange-400/50 hover:-translate-y-0.5 active:scale-95 transition-all duration-200 disabled:opacity-40 disabled:pointer-events-none border border-slate-700 text-orange-300 font-osd font-bold text-sm flex items-center justify-center gap-2"
           >
             <SkipForward className="w-4 h-4" /> SKIP NEXT
           </button>
@@ -127,7 +134,7 @@ export function PlaybackPanel({ state, socket, roomCode }: PlaybackPanelProps) {
           <button
             onClick={() => socket.emit('host:skip', { showScore: true })}
             disabled={!state.currentItem || state.phase === 'scoring'}
-            className="py-3 rounded-xl bg-emerald-700/80 hover:bg-emerald-600 disabled:opacity-40 border border-emerald-400/50 text-white font-osd font-bold text-sm flex items-center justify-center gap-2"
+            className="py-3 rounded-xl bg-emerald-700/85 hover:bg-emerald-600 hover:-translate-y-0.5 active:scale-95 transition-all duration-200 disabled:opacity-40 disabled:pointer-events-none border border-emerald-400/60 text-white font-osd font-bold text-sm flex items-center justify-center gap-2 shadow-[0_0_16px_rgba(16,185,129,0.25)]"
           >
             <Trophy className="w-4 h-4" /> FINISH &amp; SCORE
           </button>
@@ -135,10 +142,10 @@ export function PlaybackPanel({ state, socket, roomCode }: PlaybackPanelProps) {
 
         {/* Volume & Classic TV Settings */}
         <div className="flex flex-wrap items-center gap-3 pt-1">
-          <div className="flex items-center gap-2.5 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 flex-1 min-w-[210px]">
+          <div className="flex items-center gap-2.5 bg-slate-950/90 border border-slate-800 rounded-xl px-3 py-2 flex-1 min-w-[210px]">
             <button
               onClick={() => socket.emit('host:toggle-mute')}
-              className="text-slate-300 hover:text-white"
+              className="text-slate-300 hover:text-white active:scale-90 transition-transform"
               title="Mute / Unmute"
             >
               {state.muted || state.volume === 0 ? (
@@ -153,7 +160,7 @@ export function PlaybackPanel({ state, socket, roomCode }: PlaybackPanelProps) {
               max={100}
               value={state.muted ? 0 : state.volume}
               onChange={(e) => socket.emit('host:set-volume', { volume: Number(e.target.value) })}
-              className="flex-1 accent-yellow-400"
+              className="flex-1 accent-yellow-400 cursor-pointer"
             />
             <span className="font-lcd text-xs text-yellow-300 w-9 text-right">
               {state.muted ? 0 : state.volume}%
@@ -162,10 +169,10 @@ export function PlaybackPanel({ state, socket, roomCode }: PlaybackPanelProps) {
 
           <button
             onClick={() => socket.emit('host:toggle-qr')}
-            className={`px-3 py-2 rounded-xl border text-xs font-osd font-bold tracking-wider flex items-center gap-1.5 ${
+            className={`px-3 py-2 rounded-xl border text-xs font-osd font-bold tracking-wider flex items-center gap-1.5 active:scale-95 transition-all duration-200 ${
               state.qrVisibleDuringPlay
-                ? 'bg-cyan-950/70 border-cyan-400/60 text-cyan-200'
-                : 'bg-slate-950 border-slate-800 text-slate-400'
+                ? 'bg-cyan-950/75 border-cyan-400/65 text-cyan-200 shadow-[0_0_12px_rgba(34,211,238,0.18)]'
+                : 'bg-slate-950 border-slate-800 text-slate-400 hover:border-slate-600'
             }`}
           >
             <QrCode className="w-4 h-4" />
@@ -174,10 +181,10 @@ export function PlaybackPanel({ state, socket, roomCode }: PlaybackPanelProps) {
 
           <button
             onClick={() => socket.emit('host:toggle-idle-bgm')}
-            className={`px-3 py-2 rounded-xl border text-xs font-osd font-bold tracking-wider flex items-center gap-1.5 ${
+            className={`px-3 py-2 rounded-xl border text-xs font-osd font-bold tracking-wider flex items-center gap-1.5 active:scale-95 transition-all duration-200 ${
               state.idleBgmEnabled
-                ? 'bg-emerald-950/70 border-emerald-400/60 text-emerald-200'
-                : 'bg-slate-950 border-slate-800 text-slate-400'
+                ? 'bg-emerald-950/75 border-emerald-400/65 text-emerald-200 shadow-[0_0_12px_rgba(52,211,153,0.18)]'
+                : 'bg-slate-950 border-slate-800 text-slate-400 hover:border-slate-600'
             }`}
           >
             <Music className="w-4 h-4" />
@@ -186,21 +193,65 @@ export function PlaybackPanel({ state, socket, roomCode }: PlaybackPanelProps) {
 
           <button
             onClick={() => socket.emit('host:toggle-mic-scoring')}
-            className={`px-3 py-2 rounded-xl border text-xs font-osd font-bold tracking-wider flex items-center gap-1.5 ${
+            className={`px-3 py-2 rounded-xl border text-xs font-osd font-bold tracking-wider flex items-center gap-1.5 active:scale-95 transition-all duration-200 ${
               state.micScoringEnabled
-                ? 'bg-rose-950/70 border-rose-400/60 text-rose-200'
-                : 'bg-slate-950 border-slate-800 text-slate-400'
+                ? 'bg-lime-950/75 border-lime-400/65 text-lime-200 shadow-[0_0_12px_rgba(163,230,53,0.18)]'
+                : 'bg-slate-950 border-slate-800 text-slate-400 hover:border-slate-600'
             }`}
           >
             <Mic className="w-4 h-4" />
-            PC MIC SCORE: {state.micScoringEnabled ? 'ON' : 'OFF'}
+            MIC VOCAL SCORE: {state.micScoringEnabled ? 'ON' : 'OFF'}
           </button>
         </div>
+
+        {/* Live Synchronized TV Microphone Telemetry Readout on Host Dashboard */}
+        {state.micScoringEnabled && state.currentItem && (
+          <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-slate-950/85 border border-slate-800 text-xs">
+            {state.micLive?.micConnected ? (
+              <>
+                <div className="flex items-center gap-2.5 min-w-[180px]">
+                  <span className="inline-flex items-center gap-1 font-osd font-bold text-lime-300 tracking-wider">
+                    <Mic className="w-3.5 h-3.5" /> TV MIC LIVE
+                  </span>
+                  <div className="w-24 h-2 rounded-full bg-slate-800 overflow-hidden">
+                    <div
+                      style={{ width: `${Math.max(4, state.micLive.level)}%` }}
+                      className="h-full rounded-full bg-gradient-to-r from-lime-400 to-emerald-300 transition-all duration-300"
+                    />
+                  </div>
+                  {state.micLive.note && (
+                    <span className="px-1.5 py-0.5 rounded bg-blue-950 border border-yellow-400/50 font-lcd font-bold text-yellow-300">
+                      ♪ {state.micLive.note}
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-3 font-osd text-slate-300">
+                  <span>
+                    PITCH <strong className="font-lcd text-lime-300">{state.micLive.pitchAccuracy}%</strong>
+                  </span>
+                  <span>
+                    SUSTAIN <strong className="font-lcd text-yellow-300">{state.micLive.sustainAndFlow}%</strong>
+                  </span>
+                  <span>
+                    PROJ <strong className="font-lcd text-cyan-300">{state.micLive.voiceProjection}%</strong>
+                  </span>
+                  {state.micLive.detectedKey && (
+                    <span className="text-slate-400">({state.micLive.detectedKey})</span>
+                  )}
+                </div>
+              </>
+            ) : (
+              <div className="text-slate-400 font-osd tracking-wide">
+                Waiting for TV browser microphone permission — falls back to Classic Score if no mic is connected on TV.
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* QR Code & LAN Wi-Fi Adapter Selector */}
-      <div className="lg:col-span-4 bg-slate-900/90 border border-slate-800 rounded-2xl p-4 flex items-center gap-4">
-        <div className="bg-white rounded-xl p-2 shrink-0">
+      <div className="lg:col-span-4 glass-panel border border-cyan-500/25 rounded-2xl p-4 flex items-center gap-4">
+        <div className="bg-white rounded-xl p-2 shrink-0 animate-qr-halo">
           <QrCodeImg value={state.remoteUrl} alt="Mobile Remote QR" className="w-28 h-28 block" />
         </div>
         <div className="flex-1 min-w-0 space-y-2">

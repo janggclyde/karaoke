@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { SlidersHorizontal, Volume2 } from 'lucide-react';
-import type { SoundboardClip, TvToast, VoiceClip } from '../../shared/types';
+import type { SoundboardClip, TvToast, VocalTelemetry, VoiceClip } from '../../shared/types';
 import { getClientSessionId, useKaraokeSocket } from '../lib/socket';
 import { soundEngine } from '../lib/soundEngine';
+import { vocalAnalyzer } from '../lib/vocalAnalyzer';
 import { TvHostDrawer } from '../components/tv/TvHostDrawer';
 import { TvIdleScreen } from '../components/tv/TvIdleScreen';
 import { TvOsdOverlay } from '../components/tv/TvOsdOverlay';
@@ -13,8 +14,11 @@ export function TvPage() {
   const [audioUnlocked, setAudioUnlocked] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [toasts, setToasts] = useState<TvToast[]>([]);
+  const [liveMic, setLiveMic] = useState<VocalTelemetry | null>(null);
   const pcDigitsRef = useRef('');
   const pcSessionId = useRef(`tv_host_${getClientSessionId()}`);
+  const lastMicWireAtRef = useRef(0);
+  const lastReplaySeqRef = useRef(0);
 
   const handleVoice = useCallback((clip: VoiceClip) => {
     soundEngine.enqueueVoice(clip);
@@ -54,25 +58,80 @@ export function TvPage() {
     };
   }, [audioUnlocked, state?.phase, state?.idleBgmEnabled]);
 
-  // Manage optional PC Microphone Activity Scoring
+  // Subscribe to real-time Pitchy + Meyda vocal analyzer (~18 Hz local HUD, throttled ~650ms network sync)
+  useEffect(() => {
+    const unsub = vocalAnalyzer.subscribe((snap) => {
+      setLiveMic(snap);
+      const now = Date.now();
+      if (snap.queueId && now - lastMicWireAtRef.current >= 650) {
+        lastMicWireAtRef.current = now;
+        socket.emit('tv:mic-telemetry', snap);
+      }
+    });
+    return () => {
+      unsub();
+      vocalAnalyzer.release();
+    };
+  }, [socket]);
+
+  // Manage real-time vocal pitch & spectral analysis lifecycle per song & phase
   useEffect(() => {
     if (!state) return;
-    if (state.micScoringEnabled && (state.phase === 'playing' || state.phase === 'intro')) {
-      void soundEngine.startMicSampling();
+    const activeSongPhase =
+      state.phase === 'intro' || state.phase === 'playing' || state.phase === 'paused';
+
+    if (state.micScoringEnabled && activeSongPhase && state.currentItem) {
+      lastMicWireAtRef.current = 0;
+      void vocalAnalyzer.startForSong(
+        state.currentItem.queueId,
+        state.phase === 'paused'
+      );
+      vocalAnalyzer.setPaused(state.phase === 'paused');
     } else if (!state.micScoringEnabled) {
-      soundEngine.releaseMic();
+      vocalAnalyzer.release();
+      setLiveMic(null);
+    } else if (!activeSongPhase) {
+      setLiveMic(null);
     }
   }, [state?.micScoringEnabled, state?.phase, state?.currentItem?.queueId]);
 
+  // Reset vocal analyzer accumulators cleanly whenever Host/TV replays the current song
+  useEffect(() => {
+    if (!state) return;
+    if (state.playbackCommandSeq !== lastReplaySeqRef.current) {
+      lastReplaySeqRef.current = state.playbackCommandSeq;
+      if (state.lastPlaybackCommand === 'replay' && state.micScoringEnabled) {
+        vocalAnalyzer.resetForReplay();
+        const fresh = vocalAnalyzer.getTelemetry();
+        if (fresh.queueId) {
+          socket.emit('tv:mic-telemetry', fresh);
+        }
+      }
+    }
+  }, [
+    socket,
+    state?.playbackCommandSeq,
+    state?.lastPlaybackCommand,
+    state?.micScoringEnabled,
+  ]);
+
   const handleSongEnded = useCallback(() => {
-    const micEnergy = state?.micScoringEnabled ? soundEngine.stopAndComputeMicEnergy() : null;
-    socket.emit('tv:song-ended', { micEnergy });
-  }, [socket, state?.micScoringEnabled]);
+    const micTelemetry =
+      state?.micScoringEnabled && state.currentItem
+        ? vocalAnalyzer.finalizeSong(state.currentItem.queueId)
+        : null;
+    setLiveMic(null);
+    socket.emit('tv:song-ended', { micTelemetry });
+  }, [socket, state?.micScoringEnabled, state?.currentItem]);
 
   const handleFinishWithScore = useCallback(() => {
-    const micEnergy = state?.micScoringEnabled ? soundEngine.stopAndComputeMicEnergy() : null;
-    socket.emit('host:skip', { showScore: true, micEnergy });
-  }, [socket, state?.micScoringEnabled]);
+    const micTelemetry =
+      state?.micScoringEnabled && state.currentItem
+        ? vocalAnalyzer.finalizeSong(state.currentItem.queueId)
+        : null;
+    setLiveMic(null);
+    socket.emit('host:skip', { showScore: true, micTelemetry });
+  }, [socket, state?.micScoringEnabled, state?.currentItem]);
 
   const handleYouTubeError = useCallback(
     (songId: number, youtubeId: string, errorCode: number) => {
@@ -231,7 +290,7 @@ export function TvPage() {
       )}
 
       {/* Always-on Classic Platinum OSD Overlay */}
-      <TvOsdOverlay state={state} toasts={toasts} />
+      <TvOsdOverlay state={state} toasts={toasts} liveMic={liveMic ?? state.micLive} />
 
       {/* Subtle Hover Host Drawer Trigger (Bottom-Left) */}
       <button
@@ -266,20 +325,23 @@ export function TvPage() {
       {!audioUnlocked && (
         <div
           onClick={unlockTvAudio}
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center cursor-pointer"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center cursor-pointer animate-fade-in"
         >
-          <div className="bg-gradient-to-b from-blue-950 to-slate-950 border-2 border-yellow-400 rounded-3xl px-10 py-8 text-center max-w-lg mx-4 shadow-[0_0_60px_rgba(250,204,21,0.4)] hover:scale-[1.02] transition-transform">
-            <div className="w-16 h-16 mx-auto rounded-full bg-yellow-400 text-black flex items-center justify-center mb-4 shadow-lg">
-              <Volume2 className="w-9 h-9" />
+          <div className="glass-panel border-2 border-yellow-400 rounded-3xl px-10 py-8 text-center max-w-lg mx-4 shadow-[0_0_65px_rgba(250,204,21,0.42)] hover:scale-[1.03] transition-transform duration-300 animate-fade-up">
+            <div className="relative w-16 h-16 mx-auto mb-4">
+              <span className="absolute inset-0 rounded-full bg-yellow-400/40 animate-ping" />
+              <div className="relative w-16 h-16 rounded-full bg-gradient-to-br from-yellow-300 to-amber-500 text-black flex items-center justify-center shadow-lg">
+                <Volume2 className="w-9 h-9" />
+              </div>
             </div>
-            <div className="font-osd text-3xl font-bold text-yellow-300 osd-shadow tracking-wider">
+            <div className="font-osd text-3xl font-extrabold text-gold-shimmer tracking-wider">
               POWER ON VIDEOKE AUDIO
             </div>
             <p className="text-slate-200 mt-2 text-base">
               Click anywhere or press any key to activate TV sound, classic digit voiceover, and
               auto-playing karaoke videos!
             </p>
-            <div className="mt-5 inline-block px-6 py-2.5 rounded-xl bg-lime-400 text-black font-osd font-bold text-lg tracking-wider shadow-lg">
+            <div className="mt-5 inline-block px-6 py-2.5 rounded-xl bg-gradient-to-r from-lime-400 to-emerald-400 text-black font-osd font-extrabold text-lg tracking-wider shadow-[0_0_24px_rgba(163,230,53,0.45)]">
               START KARAOKE TV ▶
             </div>
           </div>

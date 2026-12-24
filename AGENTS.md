@@ -13,7 +13,8 @@ Classic 2000s Platinum / Megapro Filipino Karaoke web app with dual **Local Wi-F
 - `start-karaoke.bat` — Windows 1-click launcher (starts `:3456` and opens `/tv` & `/host`)
 
 ## Architecture Map
-- `shared/types.ts` — Shared domain types (`Song`, `QueueItem`, `KaraokeState`, etc.)
+- `shared/types.ts` — Shared domain types (`Song`, `QueueItem`, `KaraokeState`, `VocalTelemetry`, `ScoreBreakdown`, etc.)
+- `shared/scoring.ts` — Unified deterministic vocal scoring & fallback classic curve shared by Local and Cloud engines
 - `server/` — Local PC backend (Node v24 built-in `node:sqlite`, Express 5, Socket.IO, no native addons):
   - `server/index.ts` — Port `3456` (avoid `3000`), REST APIs, `/media/*` Range streaming, Socket.IO
   - `server/db.ts` — `data/karaoke.db` (WAL mode, 5-digit codes: `10xxx` OPM, `20xxx` OPM Rock, `30xxx` English Classics, `40xxx` Pop/Duets, `50xxx` 80s/90s, `90xxx` Local MP4)
@@ -24,10 +25,11 @@ Classic 2000s Platinum / Megapro Filipino Karaoke web app with dual **Local Wi-F
 - `src/` — React 19 + Vite 6 + Tailwind v4 SPA (`/` Home, `/tv` TV Player, `/remote` Mobile QR Songbook+Keypad, `/host` Host Dashboard):
   - `src/lib/socket.ts` — Unified `KaraokeTransport` switching automatically between Local Socket.IO and Vercel/Supabase Realtime Broadcast
   - `src/lib/cloudEngine.ts` — Browser-hosted TV room engine for Vercel (`SUPABASE_URL`, `SUPABASE_ANON_KEY`, zero SQL tables required)
-  - `src/lib/soundEngine.ts` — Preloaded `/audio/*.wav` Platinum female digit voiceover queue, Web Audio SFX (fanfare, applause, cheer, drumroll, airhorn, lounge BGM), optional PC mic meter
+  - `src/lib/soundEngine.ts` — Preloaded `/audio/*.wav` Platinum female digit voiceover queue, Web Audio SFX (score roll ticks, fanfare, applause, cheer, drumroll, airhorn, lounge BGM)
+  - `src/lib/vocalAnalyzer.ts` — Real-time Web Audio vocal band-pass + `pitchy` (McLeod Pitch Method Hz/clarity/cent accuracy) + `meyda` (RMS/spectral flatness/chroma diatonic key consistency) analyzer streaming `tv:mic-telemetry`
   - `src/lib/catalogStore.ts` — Compact `/catalog.json` decoder + custom song overlay
   - `src/components/tv/` — `VideoPlayer` (direct fullscreen YouTube IFrame + HTML5 `<video>`), `TvIdleScreen`, `TvOsdOverlay`, `TvScoreScreen`, `TvHostDrawer`
-  - `src/components/remote/` — Read-only virtualized `SongbookList` + docked tactile `NumberKeypad` (strictly Reserve-only, live TV digit voiceover)
+  - `src/components/remote/` — Minimalist read-only virtualized `SongbookList` (single slim search bar, no system title or genre filters to maximize song space) + docked tactile `NumberKeypad` (strictly Reserve-only, live TV digit voiceover)
   - `src/components/host/` — `PlaybackPanel`, `QueuePanel`, `SoundboardPanel`, `SongManagerPanel`
 
 ## Important Conventions & Gotchas

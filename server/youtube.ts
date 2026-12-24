@@ -61,11 +61,11 @@ const POP_DUET_HINTS =
 
 // Verified zero-intro / zero-outro / 100%-embeddable studio karaoke channels
 export const TIER1_CLEAN_NO_INTRO_OUTRO_CHANNELS =
-  /\b(zoom karaoke|stingray karaoke|coversph|cc karaoke|pinoy videoke|karaoke on vevo|the karaoke channel)\b/i;
+  /\b(zoom karaoke|stingray karaoke|coversph|cc karaoke|pinoy videoke|acousticheaven|party tyme|karaoke on vevo|the karaoke channel)\b/i;
 
 // Channels empirically verified to include 7s+ intro bumpers, 15-20s subscribe outros, or disabled embeds
 export const INTRO_OUTRO_HEAVY_OR_BLOCKED_CHANNELS =
-  /\b(atomic karaoke|sing king|sing2piano|musisi karaoke|party tyme|karaoke fun)\b/i;
+  /\b(atomic karaoke|sing king|sing2piano|musisi karaoke|karaoke fun)\b/i;
 
 export const INTRO_OUTRO_CLUTTER_TITLE =
   /\b(with intro|spoken intro|extended intro|with outro|extended outro|talking|commentary|live performance|live concert|live zenith|live at|reaction|tutorial|how to sing|medley|nonstop|non-stop|compilation|mashup|1 hour|2 hours|top \d+|best .* songs|& more|and more!|full album|shorts|#shorts|podcast|interview|behind the scenes|with vocals|guide melody|quiz|guess the)\b/i;
@@ -126,7 +126,10 @@ export function cleanKaraokeMeta(
       ch.includes('opm');
 
     const isArtistFirstChannel =
-      ch.includes('zoom karaoke') || ch.includes('stingray');
+      ch.includes('zoom karaoke') ||
+      ch.includes('stingray') ||
+      ch.includes('party tyme') ||
+      ch.includes('acousticheaven');
 
     const leftLooksLikeArtist =
       OPM_ARTIST_HINTS.test(left) || RETRO_ARTISTS.test(left) || POP_DUET_HINTS.test(left);

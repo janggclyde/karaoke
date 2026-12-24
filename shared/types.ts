@@ -40,6 +40,33 @@ export interface QueueItem {
 
 export type ScoreTier = 'superstar' | 'great' | 'good' | 'try_again';
 
+export interface VocalTelemetry {
+  queueId: string;
+  micConnected: boolean;
+  level: number; // 0-100 instantaneous vocal input meter
+  pitchHz: number | null; // Fundamental vocal frequency (75..1100 Hz) when voiced
+  note: string | null; // Musical note e.g. "A4", "C#4"
+  clarity: number; // 0-1 McLeod Pitch Method clarity
+  inTune: boolean; // True when singing a clear, stable musical pitch
+  voicedSec: number; // Cumulative seconds of detected tonal singing
+  elapsedSec: number; // Cumulative seconds of active (unpaused) song playback
+  pitchAccuracy: number; // 0-100 pitch intonation, clarity & key consistency
+  sustainAndFlow: number; // 0-100 sustained phrase control & smoothness
+  voiceProjection: number; // 0-100 vocal SNR above noise floor & song participation
+  detectedKey: string | null; // Estimated singer scale e.g. "C Major", "A Minor"
+  updatedAt: number;
+}
+
+export interface ScoreBreakdown {
+  micUsed: boolean;
+  pitchAccuracy: number;
+  sustainAndFlow: number;
+  voiceProjection: number;
+  voicedSec: number;
+  elapsedSec: number;
+  detectedKey: string | null;
+}
+
 export interface ScoreResult {
   song: Song;
   singerName: string;
@@ -47,6 +74,7 @@ export interface ScoreResult {
   remark: string;
   tier: ScoreTier;
   timestamp: number;
+  breakdown?: ScoreBreakdown;
 }
 
 export interface HallOfFameEntry {
@@ -116,6 +144,7 @@ export interface KaraokeState {
   qrVisibleDuringPlay: boolean;
   idleBgmEnabled: boolean;
   micScoringEnabled: boolean;
+  micLive: VocalTelemetry | null;
   selectedHostIp: string;
   availableIps: NetworkInterfaceInfo[];
   serverPort: number;

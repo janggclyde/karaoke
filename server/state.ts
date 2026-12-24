@@ -1,15 +1,16 @@
 import crypto from 'node:crypto';
 import os from 'node:os';
 import type { Server as SocketIOServer } from 'socket.io';
+import { computeSynchronizedScore } from '../shared/scoring.js';
 import type {
   KaraokeState,
   NetworkInterfaceInfo,
   QueueItem,
   ReserveResponse,
   ScoreResult,
-  ScoreTier,
   SoundboardClip,
   TvToast,
+  VocalTelemetry,
   VoiceClip,
 } from '../shared/types.js';
 import {
@@ -29,7 +30,7 @@ import { findReplacementYouTubeId } from './youtube.js';
 
 const DIGIT_LOCK_MS = 5000;
 const INTRO_DURATION_MS = 3200;
-const SCORE_DURATION_MS = 7800;
+const SCORE_DURATION_MS = 8400;
 
 export function detectNetworkInterfaces(): NetworkInterfaceInfo[] {
   const nets = os.networkInterfaces();
@@ -66,82 +67,6 @@ export function detectNetworkInterfaces(): NetworkInterfaceInfo[] {
   return list;
 }
 
-const SCORE_REMARKS: Record<ScoreTier, string[]> = {
-  superstar: [
-    'CONGRATULATIONS! YOU ARE A SUPERSTAR!',
-    'BRAVO! WORLD-CLASS PERFORMANCE!',
-    'STANDING OVATION! PINOY SINGING CHAMPION!',
-    'UNBELIEVABLE! PLATINUM GRAND WINNER!',
-  ],
-  great: [
-    'GREAT PERFORMANCE! BRAVO!',
-    'AWESOME VOICE! THE CROWD LOVES YOU!',
-    'AMAZING! YOU SING LIKE A PRO!',
-    'FANTASTIC! ENCORE! ENCORE!',
-  ],
-  good: [
-    'GOOD JOB! KEEP ON SINGING!',
-    'WELL DONE! THAT WAS FUN!',
-    'NICE PERFORMANCE! WARMING UP!',
-    'SOLID SINGING! PASS THE MIC!',
-  ],
-  try_again: [
-    'NICE TRY! SING ANOTHER SONG!',
-    'PRACTICE MAKES PERFECT! ONE MORE!',
-    'GOOD EFFORT! TRY YOUR FAVORITE HIT!',
-  ],
-};
-
-function computeClassicScore(micEnergy?: number | null): {
-  score: number;
-  tier: ScoreTier;
-  remark: string;
-  voiceClip: VoiceClip;
-} {
-  // Classic Platinum weighted curve: joyful family-friendly 82-100 distribution
-  const roll = Math.random();
-  let baseScore: number;
-  if (roll < 0.14) {
-    baseScore = 97 + Math.floor(Math.random() * 4); // 97..100 jackpot
-  } else if (roll < 0.52) {
-    baseScore = 91 + Math.floor(Math.random() * 6); // 91..96
-  } else if (roll < 0.88) {
-    baseScore = 84 + Math.floor(Math.random() * 7); // 84..90
-  } else {
-    baseScore = 78 + Math.floor(Math.random() * 6); // 78..83
-  }
-
-  let finalScore = baseScore;
-  if (typeof micEnergy === 'number' && !Number.isNaN(micEnergy)) {
-    // micEnergy is 0..100 based on singing activity detected on host PC mic
-    const micAdjusted =
-      micEnergy < 10
-        ? 66 + Math.floor(Math.random() * 10)
-        : Math.round(baseScore * 0.55 + Math.min(100, 74 + micEnergy * 0.28) * 0.45);
-    finalScore = Math.max(65, Math.min(100, micAdjusted));
-  }
-
-  let tier: ScoreTier;
-  let voiceClip: VoiceClip;
-  if (finalScore >= 95) {
-    tier = 'superstar';
-    voiceClip = 'superstar';
-  } else if (finalScore >= 89) {
-    tier = 'great';
-    voiceClip = 'great';
-  } else if (finalScore >= 82) {
-    tier = 'good';
-    voiceClip = 'good';
-  } else {
-    tier = 'try_again';
-    voiceClip = 'try-again';
-  }
-
-  const remarks = SCORE_REMARKS[tier];
-  const remark = remarks[Math.floor(Math.random() * remarks.length)];
-  return { score: finalScore, tier, remark, voiceClip };
-}
-
 export class KaraokeEngine {
   private io: SocketIOServer;
   private state: KaraokeState;
@@ -175,7 +100,8 @@ export class KaraokeEngine {
       muted: false,
       qrVisibleDuringPlay: (getSetting('qrVisibleDuringPlay') ?? 'true') === 'true',
       idleBgmEnabled: (getSetting('idleBgmEnabled') ?? 'false') === 'true',
-      micScoringEnabled: (getSetting('micScoringEnabled') ?? 'false') === 'true',
+      micScoringEnabled: (getSetting('micScoringEnabled') ?? 'true') === 'true',
+      micLive: null,
       selectedHostIp,
       availableIps,
       serverPort,
@@ -412,6 +338,7 @@ export class KaraokeEngine {
 
   startNextSong(): void {
     this.clearTimers();
+    this.state.micLive = null;
 
     const next = this.state.queue.shift() ?? null;
     if (!next) {
@@ -442,16 +369,36 @@ export class KaraokeEngine {
     }, INTRO_DURATION_MS);
   }
 
-  finishCurrentSong(micEnergy?: number | null): void {
+  updateMicTelemetry(telemetry: VocalTelemetry): void {
+    if (!this.state.micScoringEnabled || !this.state.currentItem) return;
+    if (telemetry.queueId !== this.state.currentItem.queueId) return;
+    if (this.state.phase === 'scoring' || this.state.phase === 'idle') return;
+    this.state.micLive = telemetry;
+    this.broadcastState();
+  }
+
+  finishCurrentSong(options?: {
+    micTelemetry?: VocalTelemetry | null;
+    micEnergy?: number | null;
+  }): void {
     if (!this.state.currentItem || this.state.phase === 'scoring' || this.state.phase === 'idle') {
       return;
     }
     this.clearTimers();
 
     const finished = this.state.currentItem;
-    const { score, tier, remark, voiceClip } = computeClassicScore(
-      this.state.micScoringEnabled ? micEnergy : null
-    );
+    const candidateTelemetry =
+      options?.micTelemetry?.queueId === finished.queueId
+        ? options.micTelemetry
+        : this.state.micLive?.queueId === finished.queueId
+          ? this.state.micLive
+          : null;
+
+    const { score, tier, remark, voiceClip, breakdown } = computeSynchronizedScore({
+      micScoringEnabled: this.state.micScoringEnabled,
+      telemetry: candidateTelemetry,
+      legacyMicEnergy: options?.micEnergy ?? null,
+    });
 
     const scoreResult: ScoreResult = {
       song: finished.song,
@@ -460,6 +407,7 @@ export class KaraokeEngine {
       remark,
       tier,
       timestamp: Date.now(),
+      breakdown,
     };
 
     addHallOfFameEntry({
@@ -471,17 +419,18 @@ export class KaraokeEngine {
       remark,
     });
 
+    this.state.micLive = null;
     this.state.lastScore = scoreResult;
     this.state.hallOfFame = getHallOfFame(15);
     this.state.phase = 'scoring';
     this.broadcastState();
 
-    // Delayed announcer compliment right after fanfare hits!
+    // Synchronized announcer compliment: speaks at 2.25s right after the 1.15s score roll + brass fanfare peak!
     setTimeout(() => {
       if (this.state.phase === 'scoring' && this.state.lastScore?.timestamp === scoreResult.timestamp) {
         this.emitVoice(voiceClip);
       }
-    }, 1700);
+    }, 2250);
 
     this.scoreTimer = setTimeout(() => {
       if (this.state.phase === 'scoring' && this.state.lastScore?.timestamp === scoreResult.timestamp) {
@@ -490,7 +439,10 @@ export class KaraokeEngine {
     }, SCORE_DURATION_MS);
   }
 
-  skipSong(showScore = false, micEnergy?: number | null): void {
+  skipSong(
+    showScore = false,
+    options?: { micTelemetry?: VocalTelemetry | null; micEnergy?: number | null }
+  ): void {
     if (this.state.phase === 'scoring') {
       this.startNextSong();
       return;
@@ -500,7 +452,7 @@ export class KaraokeEngine {
       return;
     }
     if (showScore) {
-      this.finishCurrentSong(micEnergy);
+      this.finishCurrentSong(options);
     } else {
       this.emitToast({
         type: 'info',
@@ -532,6 +484,7 @@ export class KaraokeEngine {
     if (this.state.phase === 'paused') {
       this.state.phase = 'playing';
     }
+    this.state.micLive = null;
     this.state.lastPlaybackCommand = 'replay';
     this.state.playbackCommandSeq++;
     this.state.songStartedAt = Date.now();
@@ -610,6 +563,9 @@ export class KaraokeEngine {
 
   toggleMicScoring(): void {
     this.state.micScoringEnabled = !this.state.micScoringEnabled;
+    if (!this.state.micScoringEnabled) {
+      this.state.micLive = null;
+    }
     setSetting('micScoringEnabled', String(this.state.micScoringEnabled));
     this.broadcastState();
   }
