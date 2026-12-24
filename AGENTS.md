@@ -8,6 +8,7 @@ Classic 2000s Platinum / Megapro Filipino Karaoke web app with dual **Local Wi-F
 - `pnpm start` — Run production Express + Socket.IO server on port `3456` (serves `dist/` + local MP4s)
 - `pnpm typecheck` — Strict TypeScript check across `src`, `shared`, `server`, `scripts`, `api`
 - `pnpm harvest` — Harvest real YouTube karaoke channels into `data/karaoke.db`
+- `pnpm harvest:2000s` — Harvest +5,000 Filipino (2000s & Modern Era) + +5,000 International (2000s) verified clean no-intro/no-outro karaoke songs
 - `pnpm revisit-videos` — Audit all DB YouTube videos (oEmbed + SponsorBlock) and upgrade intro/outro or non-embeddable videos to clean no-intro/no-outro sources
 - `pnpm export-catalog` — Export SQLite YouTube songs to compact `public/catalog.json` for Vercel
 - `start-karaoke.bat` — Windows 1-click launcher (starts `:3456` and opens `/tv` & `/host`)
