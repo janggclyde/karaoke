@@ -1,11 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { SlidersHorizontal, Volume2 } from 'lucide-react';
 import type { SoundboardClip, TvToast, VoiceClip } from '../../shared/types';
-import { parseLrc } from '../../shared/lrc';
 import { getClientSessionId, useKaraokeSocket } from '../lib/socket';
 import { soundEngine } from '../lib/soundEngine';
-import { PlatinumLyricsOverlay } from '../components/tv/PlatinumLyricsOverlay';
-import { ScenicBackdrop } from '../components/tv/ScenicBackdrop';
 import { TvHostDrawer } from '../components/tv/TvHostDrawer';
 import { TvIdleScreen } from '../components/tv/TvIdleScreen';
 import { TvOsdOverlay } from '../components/tv/TvOsdOverlay';
@@ -16,7 +13,6 @@ export function TvPage() {
   const [audioUnlocked, setAudioUnlocked] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [toasts, setToasts] = useState<TvToast[]>([]);
-  const [currentTimeMs, setCurrentTimeMs] = useState(0);
   const pcDigitsRef = useRef('');
   const pcSessionId = useRef(`tv_host_${getClientSessionId()}`);
 
@@ -88,7 +84,6 @@ export function TvPage() {
   // Classic TV Keyboard Shortcuts (including direct 0-9 numpad typing on PC!)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      // Ignore shortcuts if typing inside Host Drawer inputs
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
@@ -132,21 +127,6 @@ export function TvPage() {
       if (e.key === 'q' || e.key === 'Q') {
         e.preventDefault();
         socket.emit('host:toggle-qr');
-        return;
-      }
-      if (e.key === 'v' || e.key === 'V') {
-        e.preventDefault();
-        socket.emit('host:cycle-display-mode');
-        return;
-      }
-      if (e.key === '[') {
-        e.preventDefault();
-        socket.emit('host:nudge-lyrics-offset', { deltaMs: -500 });
-        return;
-      }
-      if (e.key === ']') {
-        e.preventDefault();
-        socket.emit('host:nudge-lyrics-offset', { deltaMs: 500 });
         return;
       }
 
@@ -219,24 +199,6 @@ export function TvPage() {
     }
   }, [state?.digitInput.digits, state?.digitInput.sessionId]);
 
-  // Reset lyric playhead on new song
-  useEffect(() => {
-    setCurrentTimeMs(0);
-  }, [state?.currentItem?.queueId]);
-
-  const parsedLyrics = useMemo(() => {
-    const lrc = state?.activeLyrics?.lrcText;
-    return lrc ? parseLrc(lrc) : [];
-  }, [state?.activeLyrics?.lrcText]);
-
-  const showScenicCustomLyrics = Boolean(
-    state &&
-      (state.phase === 'intro' || state.phase === 'playing' || state.phase === 'paused') &&
-      state.currentItem &&
-      state.displayMode !== 'video' &&
-      parsedLyrics.length > 0
-  );
-
   if (!state) {
     return (
       <div className="fixed inset-0 bg-slate-950 flex flex-col items-center justify-center text-yellow-300 font-osd text-2xl tracking-widest">
@@ -252,40 +214,16 @@ export function TvPage() {
 
       {(state.phase === 'intro' || state.phase === 'playing' || state.phase === 'paused') &&
         state.currentItem && (
-          <>
-            <VideoPlayer
-              item={state.currentItem}
-              paused={state.phase === 'paused'}
-              volume={state.volume}
-              muted={state.muted}
-              playbackCommandSeq={state.playbackCommandSeq}
-              lastPlaybackCommand={state.lastPlaybackCommand}
-              onEnded={handleSongEnded}
-              onYouTubeError={handleYouTubeError}
-              onTimeUpdate={setCurrentTimeMs}
-            />
-
-            {/* Classic Platinum Scenic Mode covers YouTube visuals when synced lyrics exist! */}
-            {showScenicCustomLyrics && (
-              <>
-                <ScenicBackdrop
-                  localBackgrounds={state.backgrounds}
-                  customBackdropUrls={state.customBackdropUrls}
-                  seedKey={state.currentItem.queueId}
-                />
-                {state.phase !== 'intro' && (
-                  <PlatinumLyricsOverlay
-                    lines={parsedLyrics}
-                    currentTimeMs={currentTimeMs}
-                    offsetMs={state.activeLyrics?.offsetMs ?? 0}
-                    songTitle={state.currentItem.song.title}
-                    songArtist={state.currentItem.song.artist}
-                    lyricsSource={state.activeLyrics?.source === 'custom' ? 'custom' : 'lrclib'}
-                  />
-                )}
-              </>
-            )}
-          </>
+          <VideoPlayer
+            item={state.currentItem}
+            paused={state.phase === 'paused'}
+            volume={state.volume}
+            muted={state.muted}
+            playbackCommandSeq={state.playbackCommandSeq}
+            lastPlaybackCommand={state.lastPlaybackCommand}
+            onEnded={handleSongEnded}
+            onYouTubeError={handleYouTubeError}
+          />
         )}
 
       {state.phase === 'scoring' && state.lastScore && (

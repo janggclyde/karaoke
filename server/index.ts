@@ -6,18 +6,15 @@ import cors from 'cors';
 import express from 'express';
 import QRCode from 'qrcode';
 import { Server as SocketIOServer } from 'socket.io';
-import type { LyricsSource, SongCategory, SongDisplayMode, SoundboardClip } from '../shared/types.js';
+import type { SongCategory, SoundboardClip } from '../shared/types.js';
 import {
   deleteSong,
   getAllSongsCached,
   getDb,
   getRandomMarqueeSongs,
   getSongByCode,
-  getSongById,
   getSongByYouTubeId,
-  getSongLyricsRecord,
   insertSong,
-  saveSongLyricsRecord,
   searchSongs,
   updateSong,
 } from './db.js';
@@ -28,7 +25,6 @@ import {
   startFolderWatchers,
   streamSafeFile,
 } from './localScanner.js';
-import { fetchSyncedLyricsFromLrclib } from './lyrics.js';
 import { KaraokeEngine } from './state.js';
 import {
   classifySongCategory,
@@ -281,75 +277,6 @@ app.post('/api/host/local/rescan', (_req, res) => {
   res.json({ ok: true, ...result });
 });
 
-// === Lyrics Endpoints (LRCLIB auto-fetch + per-song custom LRC & offset) ===
-app.get('/api/lyrics', async (req, res) => {
-  const title = typeof req.query.title === 'string' ? req.query.title.trim() : '';
-  const artist = typeof req.query.artist === 'string' ? req.query.artist.trim() : '';
-  const dur = Number(req.query.duration ?? 0);
-  if (!title) {
-    res.status(400).json({ error: 'title required' });
-    return;
-  }
-  try {
-    const found = await fetchSyncedLyricsFromLrclib(title, artist, dur > 0 ? dur : null);
-    res.json({
-      ok: Boolean(found),
-      lrcText: found?.lrcText ?? null,
-      trackDurationSec: found?.trackDurationSec ?? null,
-    });
-  } catch (err) {
-    res.status(500).json({ error: String(err) });
-  }
-});
-
-app.get('/api/songs/:id/lyrics', async (req, res) => {
-  const songId = Number(req.params.id);
-  const song = getSongById(songId);
-  if (!song) {
-    res.status(404).json({ error: 'Song not found' });
-    return;
-  }
-  let record = getSongLyricsRecord(songId);
-  if (!record && req.query.autofetch === 'true') {
-    const fetched = await fetchSyncedLyricsFromLrclib(song.title, song.artist, song.durationSec);
-    record = saveSongLyricsRecord(songId, {
-      lrcText: fetched?.lrcText ?? null,
-      offsetMs: 0,
-      source: fetched ? 'lrclib' : 'none',
-      trackDurationSec: fetched?.trackDurationSec ?? null,
-    });
-  }
-  res.json({
-    lyrics: record ?? { songId, lrcText: null, offsetMs: 0, source: 'none' },
-  });
-});
-
-app.put('/api/songs/:id/lyrics', (req, res) => {
-  const songId = Number(req.params.id);
-  const song = getSongById(songId);
-  if (!song) {
-    res.status(404).json({ error: 'Song not found' });
-    return;
-  }
-  const { lrcText, offsetMs, source } = req.body ?? {};
-  const cleanLrc = typeof lrcText === 'string' && lrcText.trim() ? lrcText.trim() : null;
-  const resolvedSource: LyricsSource | null =
-    source === null
-      ? null
-      : cleanLrc
-        ? ((source as LyricsSource) || 'custom')
-        : 'none';
-
-  const saved = saveSongLyricsRecord(songId, {
-    lrcText: cleanLrc,
-    offsetMs: typeof offsetMs === 'number' ? offsetMs : 0,
-    source: resolvedSource,
-  });
-  engine.refreshActiveLyricsIfCurrent(songId, saved);
-  engine.refreshCatalogStats();
-  res.json({ ok: true, lyrics: saved });
-});
-
 // === Socket.IO Realtime Events ===
 io.on('connection', (socket) => {
   socket.emit('state:update', engine.getState());
@@ -427,16 +354,6 @@ io.on('connection', (socket) => {
     if (payload?.clip) engine.triggerSoundboard(payload.clip);
   });
   socket.on('host:reset-hof', () => engine.resetHallOfFame());
-  socket.on('host:set-display-mode', (payload: { mode: SongDisplayMode }) => {
-    if (payload?.mode) engine.setDisplayMode(payload.mode);
-  });
-  socket.on('host:cycle-display-mode', () => engine.cycleDisplayMode());
-  socket.on('host:nudge-lyrics-offset', (payload: { deltaMs: number }) => {
-    if (typeof payload?.deltaMs === 'number') engine.nudgeActiveLyricsOffset(payload.deltaMs);
-  });
-  socket.on('host:set-custom-backdrops', (payload: { urls: string[] }) => {
-    if (Array.isArray(payload?.urls)) engine.setCustomBackdropUrls(payload.urls);
-  });
 });
 
 // === Serve Built Frontend (Production / start-karaoke.bat) ===

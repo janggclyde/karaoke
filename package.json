@@ -9,6 +9,7 @@
     "start": "tsx server/index.ts",
     "harvest": "tsx scripts/harvest-songs.ts",
     "harvest:intl": "tsx scripts/harvest-international.ts",
+    "revisit-videos": "tsx scripts/revisit-videos.ts",
     "export-catalog": "tsx scripts/export-catalog.ts",
     "gen-voice": "powershell -ExecutionPolicy Bypass -File scripts/generate-voiceover.ps1",
     "typecheck": "tsc --noEmit"

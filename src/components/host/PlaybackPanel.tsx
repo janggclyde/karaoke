@@ -1,6 +1,5 @@
 import {
   ExternalLink,
-  Image as ImageIcon,
   Mic,
   Music,
   Pause,
@@ -8,13 +7,12 @@ import {
   QrCode,
   RotateCcw,
   SkipForward,
-  Sparkles,
   Trophy,
   Volume2,
   VolumeX,
   Wifi,
 } from 'lucide-react';
-import type { KaraokeState, Song } from '../../../shared/types';
+import type { KaraokeState } from '../../../shared/types';
 import type { KaraokeTransport } from '../../lib/socket';
 import { QrCodeImg } from '../QrCodeImg';
 
@@ -22,10 +20,9 @@ interface PlaybackPanelProps {
   state: KaraokeState;
   socket: KaraokeTransport;
   roomCode?: string;
-  onEditLyrics?: (song: Song) => void;
 }
 
-export function PlaybackPanel({ state, socket, roomCode, onEditLyrics }: PlaybackPanelProps) {
+export function PlaybackPanel({ state, socket, roomCode }: PlaybackPanelProps) {
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -198,58 +195,6 @@ export function PlaybackPanel({ state, socket, roomCode, onEditLyrics }: Playbac
             <Mic className="w-4 h-4" />
             PC MIC SCORE: {state.micScoringEnabled ? 'ON' : 'OFF'}
           </button>
-        </div>
-
-        {/* Classic Platinum Scenic Lyrics & Live Sync Controls */}
-        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800/80">
-          <button
-            onClick={() => socket.emit('host:cycle-display-mode')}
-            className={`px-3 py-1.5 rounded-xl border text-xs font-osd font-bold tracking-wider flex items-center gap-1.5 ${
-              state.displayMode !== 'video'
-                ? 'bg-indigo-950/80 border-indigo-400/70 text-indigo-200'
-                : 'bg-slate-950 border-slate-700 text-slate-300'
-            }`}
-          >
-            <ImageIcon className="w-4 h-4" />
-            {state.displayMode === 'video'
-              ? 'VIDEO MODE (ORIGINAL YT)'
-              : 'SCENIC + CUSTOM LYRICS [V]'}
-          </button>
-
-          {state.currentItem && (
-            <>
-              <div className="flex items-center gap-1 bg-slate-950 border border-slate-800 rounded-xl px-2 py-1 text-xs">
-                <span className="text-slate-400 font-osd px-1">SYNC:</span>
-                <button
-                  onClick={() => socket.emit('host:nudge-lyrics-offset', { deltaMs: -500 })}
-                  className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-yellow-300 font-lcd"
-                >
-                  -0.5s
-                </button>
-                <span className="font-lcd font-bold text-lime-300 px-1.5">
-                  {((state.activeLyrics?.offsetMs ?? 0) >= 0 ? '+' : '') +
-                    ((state.activeLyrics?.offsetMs ?? 0) / 1000).toFixed(1)}
-                  s
-                </span>
-                <button
-                  onClick={() => socket.emit('host:nudge-lyrics-offset', { deltaMs: 500 })}
-                  className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-yellow-300 font-lcd"
-                >
-                  +0.5s
-                </button>
-              </div>
-
-              {onEditLyrics && (
-                <button
-                  onClick={() => onEditLyrics(state.currentItem!.song)}
-                  className="px-3 py-1.5 rounded-xl bg-yellow-400/15 hover:bg-yellow-400/25 border border-yellow-400/60 text-yellow-200 text-xs font-osd font-bold flex items-center gap-1.5"
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  EDIT CURRENT LYRICS
-                </button>
-              )}
-            </>
-          )}
         </div>
       </div>
 

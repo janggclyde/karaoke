@@ -8,9 +8,6 @@ import type {
   ReserveResponse,
   ScoreResult,
   ScoreTier,
-  Song,
-  SongDisplayMode,
-  SongLyricsRecord,
   SoundboardClip,
   TvToast,
   VoiceClip,
@@ -22,16 +19,12 @@ import {
   getSetting,
   getSongByCode,
   getSongById,
-  getSongLyricsRecord,
   getTotalSongCount,
   incrementPlayCount,
-  saveSongLyricsRecord,
   setSetting,
   updateSong,
-  updateSongLyricsOffset,
 } from './db.js';
 import { listBackgroundFiles } from './localScanner.js';
-import { fetchSyncedLyricsFromLrclib } from './lyrics.js';
 import { findReplacementYouTubeId } from './youtube.js';
 
 const DIGIT_LOCK_MS = 5000;
@@ -167,17 +160,6 @@ export class KaraokeEngine {
         ? savedIp
         : availableIps[0].address;
 
-    const savedCustomBgs = (() => {
-      try {
-        const parsed = JSON.parse(getSetting('customBackdropUrls') ?? '[]');
-        return Array.isArray(parsed) ? parsed.filter((u): u is string => typeof u === 'string') : [];
-      } catch {
-        return [];
-      }
-    })();
-
-    const savedDisplayMode = (getSetting('displayMode') as SongDisplayMode | null) ?? 'auto';
-
     this.state = {
       phase: 'idle',
       currentItem: null,
@@ -201,9 +183,6 @@ export class KaraokeEngine {
       totalSongs: getTotalSongCount(),
       hallOfFame: getHallOfFame(15),
       backgrounds: listBackgroundFiles(),
-      customBackdropUrls: savedCustomBgs,
-      displayMode: savedDisplayMode,
-      activeLyrics: null,
       playbackCommandSeq: 0,
       lastPlaybackCommand: null,
       songStartedAt: null,
@@ -437,7 +416,6 @@ export class KaraokeEngine {
     const next = this.state.queue.shift() ?? null;
     if (!next) {
       this.state.currentItem = null;
-      this.state.activeLyrics = null;
       this.state.phase = 'idle';
       this.state.songStartedAt = null;
       this.broadcastState();
@@ -450,16 +428,10 @@ export class KaraokeEngine {
 
     this.state.currentItem = next;
     this.state.lastScore = null;
-    this.state.activeLyrics = getSongLyricsRecord(freshSong.id);
     this.state.phase = 'intro';
     this.state.songStartedAt = Date.now();
     incrementPlayCount(freshSong.id);
     this.broadcastState();
-
-    // Auto-fetch synced .lrc lyrics from LRCLIB if not yet cached for this song
-    if (!this.state.activeLyrics) {
-      void this.resolveLyricsForSong(freshSong, next.queueId);
-    }
 
     this.introTimer = setTimeout(() => {
       if (this.state.currentItem?.queueId === next.queueId && this.state.phase === 'intro') {
@@ -468,83 +440,6 @@ export class KaraokeEngine {
         this.broadcastState();
       }
     }, INTRO_DURATION_MS);
-  }
-
-  private async resolveLyricsForSong(song: Song, queueId: string): Promise<void> {
-    try {
-      const fetched = await fetchSyncedLyricsFromLrclib(song.title, song.artist, song.durationSec);
-      const saved = saveSongLyricsRecord(song.id, {
-        lrcText: fetched?.lrcText ?? null,
-        offsetMs: 0,
-        source: fetched ? 'lrclib' : 'none',
-        trackDurationSec: fetched?.trackDurationSec ?? null,
-      });
-      if (this.state.currentItem?.queueId === queueId) {
-        this.state.activeLyrics = saved;
-        this.broadcastState();
-      }
-    } catch {
-      // keep fallback to original YouTube video
-    }
-  }
-
-  setDisplayMode(mode: SongDisplayMode): void {
-    this.state.displayMode = mode;
-    setSetting('displayMode', mode);
-    this.emitToast({
-      type: 'info',
-      title:
-        mode === 'video'
-          ? 'DISPLAY: YOUTUBE VIDEO'
-          : mode === 'scenic'
-            ? 'DISPLAY: SCENIC LYRICS'
-            : 'DISPLAY: AUTO SCENIC / VIDEO',
-    });
-    this.broadcastState();
-  }
-
-  cycleDisplayMode(): void {
-    // Quick [V] toggle between Auto Scenic Lyrics & Original YouTube Video
-    const next: SongDisplayMode = this.state.displayMode === 'video' ? 'auto' : 'video';
-    this.setDisplayMode(next);
-  }
-
-  nudgeActiveLyricsOffset(deltaMs: number): void {
-    if (!this.state.currentItem) return;
-    const songId = this.state.currentItem.song.id;
-    const cur = this.state.activeLyrics ?? getSongLyricsRecord(songId);
-    const nextOffset = Math.max(-30000, Math.min(30000, (cur?.offsetMs ?? 0) + deltaMs));
-    const updated = updateSongLyricsOffset(songId, nextOffset);
-    this.state.activeLyrics = updated ?? {
-      songId,
-      lrcText: cur?.lrcText ?? null,
-      offsetMs: nextOffset,
-      source: cur?.source ?? 'none',
-    };
-    const secLabel = `${nextOffset >= 0 ? '+' : ''}${(nextOffset / 1000).toFixed(1)}s`;
-    this.emitToast({
-      type: 'info',
-      title: `LYRICS SYNC: ${secLabel}`,
-      subtitle: 'Saved for this song',
-    });
-    this.broadcastState();
-  }
-
-  refreshActiveLyricsIfCurrent(songId: number, updated: SongLyricsRecord | null): void {
-    if (this.state.currentItem?.song.id === songId) {
-      this.state.activeLyrics = updated;
-      this.broadcastState();
-    }
-  }
-
-  setCustomBackdropUrls(urls: string[]): void {
-    const clean = urls
-      .map((u) => u.trim())
-      .filter((u) => /^https?:\/\//i.test(u))
-      .slice(0, 20);
-    this.state.customBackdropUrls = clean;
-    setSetting('customBackdropUrls', JSON.stringify(clean));
-    this.broadcastState();
   }
 
   finishCurrentSong(micEnergy?: number | null): void {

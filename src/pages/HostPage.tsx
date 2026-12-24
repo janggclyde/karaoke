@@ -1,8 +1,6 @@
 import { useState } from 'react';
 import { Disc3, Smartphone, Tv, Wifi, WifiOff } from 'lucide-react';
-import type { Song } from '../../shared/types';
 import { useKaraokeSocket } from '../lib/socket';
-import { LyricsStudioModal } from '../components/host/LyricsStudioModal';
 import { PlaybackPanel } from '../components/host/PlaybackPanel';
 import { QueuePanel } from '../components/host/QueuePanel';
 import { SongManagerPanel } from '../components/host/SongManagerPanel';
@@ -10,7 +8,6 @@ import { SoundboardPanel } from '../components/host/SoundboardPanel';
 
 export function HostPage() {
   const [roomInput, setRoomInput] = useState('');
-  const [editingLyricsSong, setEditingLyricsSong] = useState<Song | null>(null);
   const { socket, state, connected, cloudMode, hasSupabase, roomCode, setRoomCode } =
     useKaraokeSocket({ role: 'host' });
 
@@ -143,25 +140,14 @@ export function HostPage() {
           state={state}
           socket={socket}
           roomCode={cloudMode ? roomCode : undefined}
-          onEditLyrics={setEditingLyricsSong}
         />
         <SoundboardPanel socket={socket} />
         <QueuePanel state={state} socket={socket} />
         <SongManagerPanel
           socket={socket}
           totalSongs={state.totalSongs}
-          customBackdropUrls={state.customBackdropUrls ?? []}
-          onEditLyrics={setEditingLyricsSong}
         />
       </main>
-
-      {editingLyricsSong && (
-        <LyricsStudioModal
-          song={editingLyricsSong}
-          socket={socket}
-          onClose={() => setEditingLyricsSong(null)}
-        />
-      )}
     </div>
   );
 }

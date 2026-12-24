@@ -3,10 +3,8 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type {
   HallOfFameEntry,
-  LyricsSource,
   Song,
   SongCategory,
-  SongLyricsRecord,
   SongSearchResult,
   SongSourceType,
 } from '../shared/types.js';
@@ -66,18 +64,6 @@ export function getDb(): DatabaseSync {
     );
   `);
 
-  // Non-destructive migration for custom lyrics & per-song timing offset columns
-  const cols = db.prepare(`PRAGMA table_info(songs)`).all() as Array<{ name: string }>;
-  const colNames = new Set(cols.map((c) => c.name));
-  if (!colNames.has('lyrics_lrc')) db.exec(`ALTER TABLE songs ADD COLUMN lyrics_lrc TEXT`);
-  if (!colNames.has('lyrics_offset_ms')) {
-    db.exec(`ALTER TABLE songs ADD COLUMN lyrics_offset_ms INTEGER NOT NULL DEFAULT 0`);
-  }
-  if (!colNames.has('lyrics_source')) db.exec(`ALTER TABLE songs ADD COLUMN lyrics_source TEXT`);
-  if (!colNames.has('lyrics_duration_sec')) {
-    db.exec(`ALTER TABLE songs ADD COLUMN lyrics_duration_sec INTEGER`);
-  }
-
   dbInstance = db;
   return db;
 }
@@ -99,7 +85,6 @@ function rowToSong(row: Record<string, unknown>): Song {
     localPath: row.local_path ? String(row.local_path) : null,
     durationSec: row.duration_sec != null ? Number(row.duration_sec) : null,
     playCount: Number(row.play_count ?? 0),
-    hasCustomLyrics: row.lyrics_source === 'custom' && Boolean(row.lyrics_lrc),
   };
 }
 
@@ -458,67 +443,6 @@ export function setSetting(key: string, value: string): void {
     `INSERT INTO settings (key, value) VALUES (?, ?)
      ON CONFLICT(key) DO UPDATE SET value = excluded.value`
   ).run(key, value);
-}
-
-export function getSongLyricsRecord(songId: number): SongLyricsRecord | null {
-  const db = getDb();
-  const row = db
-    .prepare(
-      `SELECT id, lyrics_lrc, lyrics_offset_ms, lyrics_source, lyrics_duration_sec FROM songs WHERE id = ?`
-    )
-    .get(songId) as
-    | {
-        id: number;
-        lyrics_lrc: string | null;
-        lyrics_offset_ms: number | null;
-        lyrics_source: string | null;
-        lyrics_duration_sec: number | null;
-      }
-    | undefined;
-  if (!row || !row.lyrics_source) return null;
-  return {
-    songId: Number(row.id),
-    lrcText: row.lyrics_lrc ?? null,
-    offsetMs: Number(row.lyrics_offset_ms ?? 0),
-    source: row.lyrics_source as LyricsSource,
-    trackDurationSec: row.lyrics_duration_sec != null ? Number(row.lyrics_duration_sec) : null,
-  };
-}
-
-export function saveSongLyricsRecord(
-  songId: number,
-  record: {
-    lrcText: string | null;
-    offsetMs?: number;
-    source: LyricsSource | null;
-    trackDurationSec?: number | null;
-  }
-): SongLyricsRecord | null {
-  const db = getDb();
-  const existing = getSongLyricsRecord(songId);
-  const offsetMs = record.offsetMs ?? existing?.offsetMs ?? 0;
-  const duration =
-    record.trackDurationSec !== undefined
-      ? record.trackDurationSec
-      : (existing?.trackDurationSec ?? null);
-
-  db.prepare(
-    `UPDATE songs
-     SET lyrics_lrc = ?, lyrics_offset_ms = ?, lyrics_source = ?, lyrics_duration_sec = ?
-     WHERE id = ?`
-  ).run(record.lrcText, Math.round(offsetMs), record.source, duration, songId);
-
-  invalidateCatalogCache();
-  return getSongLyricsRecord(songId);
-}
-
-export function updateSongLyricsOffset(songId: number, offsetMs: number): SongLyricsRecord | null {
-  const db = getDb();
-  db.prepare(`UPDATE songs SET lyrics_offset_ms = ? WHERE id = ?`).run(
-    Math.round(offsetMs),
-    songId
-  );
-  return getSongLyricsRecord(songId);
 }
 
 export function getRandomMarqueeSongs(count = 25): Song[] {

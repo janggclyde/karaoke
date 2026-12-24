@@ -92,21 +92,17 @@ const SIGNATURE_PINOY_CLASSICS: Array<{
   { title: 'I Want It That Way', artist: 'Backstreet Boys', category: 'English Classics', query: 'I Want It That Way Backstreet Boys karaoke' },
 ];
 
-// Top authentic OPM & International karaoke YouTube channels
+// Tier-1 verified 100%-embeddable, zero-intro, zero-outro karaoke YouTube channels
 const CHANNEL_SOURCES: Array<{
   handle: string;
   label: string;
   defaultCategory: SongCategory;
   targetVideos: number;
 }> = [
-  { handle: '@CoversPH', label: 'CoversPH', defaultCategory: 'OPM Classics', targetVideos: 1400 },
-  { handle: '@AtomicKaraoke', label: 'Atomic Karaoke', defaultCategory: 'OPM Classics', targetVideos: 850 },
-  { handle: '@CCKaraoke', label: 'CC Karaoke', defaultCategory: 'OPM Classics', targetVideos: 750 },
-  { handle: '@ZoomKaraokeOfficial', label: 'Zoom Karaoke', defaultCategory: '80s & 90s', targetVideos: 850 },
-  { handle: '@karafun', label: 'KaraFun Karaoke', defaultCategory: 'English Classics', targetVideos: 850 },
-  { handle: '@StingrayKaraoke', label: 'Stingray Karaoke', defaultCategory: 'Pop & Duets', targetVideos: 850 },
-  { handle: '@SingKing', label: 'Sing King', defaultCategory: 'Pop & Duets', targetVideos: 900 },
-  { handle: '@KaraokeVersionOfficial', label: 'Karaoke Version', defaultCategory: '80s & 90s', targetVideos: 700 },
+  { handle: '@CoversPH', label: 'CoversPH', defaultCategory: 'OPM Classics', targetVideos: 1800 },
+  { handle: '@CCKaraoke', label: 'CC Karaoke', defaultCategory: 'OPM Classics', targetVideos: 1200 },
+  { handle: '@ZoomKaraokeOfficial', label: 'Zoom Karaoke', defaultCategory: '80s & 90s', targetVideos: 1300 },
+  { handle: '@StingrayKaraoke', label: 'Stingray Karaoke', defaultCategory: 'Pop & Duets', targetVideos: 1100 },
 ];
 
 const UA =

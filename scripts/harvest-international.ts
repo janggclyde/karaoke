@@ -13,7 +13,7 @@ const TARGET_ADDITIONAL = Number(process.env.ADD_INTERNATIONAL ?? 1050);
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
 
-// Clean, studio-grade international karaoke channels with minimal/zero intros
+// Verified 100%-embeddable, zero-intro, zero-outro international studio karaoke channels
 const INTERNATIONAL_NO_INTRO_CHANNELS: Array<{
   handle: string;
   label: string;
@@ -21,11 +21,9 @@ const INTERNATIONAL_NO_INTRO_CHANNELS: Array<{
   targetNew: number;
   maxPages: number;
 }> = [
-  { handle: '@karafun', label: 'KaraFun Karaoke', defaultCategory: 'English Classics', targetNew: 420, maxPages: 95 },
-  { handle: '@ZoomKaraokeOfficial', label: 'Zoom Karaoke', defaultCategory: '80s & 90s', targetNew: 420, maxPages: 95 },
-  { handle: '@StingrayKaraoke', label: 'Stingray Karaoke', defaultCategory: 'Pop & Duets', targetNew: 320, maxPages: 95 },
-  { handle: '@Sing2Piano', label: 'Sing2Piano', defaultCategory: 'Pop & Duets', targetNew: 250, maxPages: 45 },
-  { handle: '@PianoNest', label: 'PianoNest', defaultCategory: 'English Classics', targetNew: 200, maxPages: 40 },
+  { handle: '@ZoomKaraokeOfficial', label: 'Zoom Karaoke', defaultCategory: '80s & 90s', targetNew: 600, maxPages: 120 },
+  { handle: '@StingrayKaraoke', label: 'Stingray Karaoke', defaultCategory: 'Pop & Duets', targetNew: 500, maxPages: 120 },
+  { handle: '@CCKaraoke', label: 'CC Karaoke', defaultCategory: 'English Classics', targetNew: 300, maxPages: 90 },
 ];
 
 interface RawVideoNode {

@@ -161,31 +161,6 @@ export function TvHostDrawer({
             {/* Quick Toggles */}
             <div className="grid grid-cols-2 gap-2 text-xs font-semibold">
               <button
-                onClick={() => socket.emit('host:cycle-display-mode')}
-                className={`col-span-2 px-3 py-2 rounded-lg border flex items-center justify-center gap-1.5 ${
-                  state.displayMode !== 'video'
-                    ? 'bg-indigo-950/80 border-indigo-400/70 text-indigo-200'
-                    : 'bg-slate-900 border-slate-700 text-slate-300'
-                }`}
-              >
-                Display [V]:{' '}
-                {state.displayMode === 'video'
-                  ? 'Original YouTube Video'
-                  : 'Classic Scenic + Custom Lyrics'}
-              </button>
-              <button
-                onClick={() => socket.emit('host:nudge-lyrics-offset', { deltaMs: -500 })}
-                className="px-3 py-1.5 rounded-lg border bg-slate-900 border-slate-700 hover:bg-slate-800 text-yellow-300 font-lcd"
-              >
-                Lyrics -0.5s [ [ ]
-              </button>
-              <button
-                onClick={() => socket.emit('host:nudge-lyrics-offset', { deltaMs: 500 })}
-                className="px-3 py-1.5 rounded-lg border bg-slate-900 border-slate-700 hover:bg-slate-800 text-yellow-300 font-lcd"
-              >
-                Lyrics +0.5s [ ] ]
-              </button>
-              <button
                 onClick={() => socket.emit('host:toggle-qr')}
                 className={`px-3 py-2 rounded-lg border flex items-center justify-center gap-1.5 ${
                   state.qrVisibleDuringPlay
@@ -372,7 +347,6 @@ export function TvHostDrawer({
             <div><span className="text-yellow-300 font-lcd">0–9 / Enter</span> — Punch song code &amp; reserve</div>
             <div><span className="text-yellow-300 font-lcd">Space</span> — Play / Pause &nbsp;•&nbsp; <span className="text-yellow-300 font-lcd">N</span> — Skip</div>
             <div><span className="text-yellow-300 font-lcd">R</span> — Replay &nbsp;•&nbsp; <span className="text-yellow-300 font-lcd">Q</span> — Toggle Corner QR</div>
-            <div><span className="text-yellow-300 font-lcd">V</span> — Scenic Lyrics / Video &nbsp;•&nbsp; <span className="text-yellow-300 font-lcd">[ / ]</span> — Sync ±0.5s</div>
             <div><span className="text-yellow-300 font-lcd">H</span> — Host Drawer &nbsp;•&nbsp; <span className="text-yellow-300 font-lcd">F</span> — Fullscreen</div>
             <div><span className="text-yellow-300 font-lcd">F1–F4</span> — Palakpak / Cheer / Drumroll / Airhorn</div>
           </div>

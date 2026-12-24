@@ -2,9 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   BookOpen,
   FolderSync,
-  Image as ImageIcon,
   ListPlus,
-  Music2,
   Pencil,
   Plus,
   Search,
@@ -32,19 +30,14 @@ import type { KaraokeTransport } from '../../lib/socket';
 interface SongManagerPanelProps {
   socket: KaraokeTransport;
   totalSongs: number;
-  customBackdropUrls: string[];
-  onEditLyrics: (song: Song) => void;
 }
 
 export function SongManagerPanel({
   socket,
   totalSongs,
-  customBackdropUrls,
-  onEditLyrics,
 }: SongManagerPanelProps) {
   const cloud = isCloudMode();
-  const [tab, setTab] = useState<'browse' | 'youtube' | 'local' | 'backdrops'>('browse');
-  const [newBackdropUrl, setNewBackdropUrl] = useState('');
+  const [tab, setTab] = useState<'browse' | 'youtube' | 'local'>('browse');
 
   // Browse state
   const [query, setQuery] = useState('');
@@ -391,16 +384,6 @@ export function SongManagerPanel({
               <FolderSync className="w-4 h-4" /> LOCAL FOLDER (90xxx)
             </button>
           )}
-          <button
-            onClick={() => setTab('backdrops')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-osd font-bold tracking-wider flex items-center gap-1.5 ${
-              tab === 'backdrops'
-                ? 'bg-cyan-400 text-black'
-                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-            }`}
-          >
-            <ImageIcon className="w-4 h-4" /> SCENIC BACKDROPS
-          </button>
         </div>
       </div>
 
@@ -611,17 +594,6 @@ export function SongManagerPanel({
                                 className="p-1.5 rounded bg-amber-500/20 hover:bg-amber-500/40 text-amber-300"
                               >
                                 <Sparkles className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                onClick={() => onEditLyrics(song)}
-                                title="Custom Lyrics & Tap-to-Sync Studio"
-                                className={`p-1.5 rounded ${
-                                  song.hasCustomLyrics
-                                    ? 'bg-cyan-500/30 text-cyan-200 border border-cyan-400/50'
-                                    : 'bg-slate-800 hover:bg-slate-700 text-cyan-300'
-                                }`}
-                              >
-                                <Music2 className="w-3.5 h-3.5" />
                               </button>
                               <button
                                 onClick={() => setEditingSong(song)}
@@ -847,70 +819,6 @@ export function SongManagerPanel({
               </div>
             </div>
           </div>
-        </div>
-      )}
-
-      {/* TAB 4: Custom Scenic Backdrop URLs (for Classic Platinum Scenic Mode on Vercel or Local) */}
-      {tab === 'backdrops' && (
-        <div className="space-y-4">
-          <div className="bg-blue-950/40 border border-cyan-400/35 rounded-xl p-3.5 text-xs text-slate-200 space-y-1">
-            <div className="font-osd font-bold text-cyan-300 uppercase tracking-wider">
-              Classic Platinum Scenic Mode Backdrops
-            </div>
-            <p className="text-slate-300">
-              By default, Scenic Mode rotates through <strong>6 built-in animated Filipino/tropical videoke scenes</strong>{' '}
-              (Boracay Sunset, Manila Night Drive, Golden Ocean, Tagaytay Dawn, Fiesta Sky, Platinum Stage).
-              You can also add custom image or looping MP4 URLs below (or drop files in <code>backgrounds/</code> locally).
-            </p>
-          </div>
-
-          <div className="flex gap-2">
-            <input
-              type="url"
-              value={newBackdropUrl}
-              onChange={(e) => setNewBackdropUrl(e.target.value)}
-              placeholder="https://example.com/beach-sunset.mp4 or .jpg"
-              className="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white focus:border-cyan-400 outline-none"
-            />
-            <button
-              disabled={!/^https?:\/\//i.test(newBackdropUrl.trim())}
-              onClick={() => {
-                const next = [...customBackdropUrls, newBackdropUrl.trim()];
-                socket.emit('host:set-custom-backdrops', { urls: next });
-                setNewBackdropUrl('');
-                notify(true, 'Added custom scenic backdrop URL!');
-              }}
-              className="px-4 py-2 rounded-xl bg-cyan-400 hover:bg-cyan-300 disabled:opacity-40 text-black font-osd font-bold text-xs"
-            >
-              + ADD URL
-            </button>
-          </div>
-
-          {customBackdropUrls.length === 0 ? (
-            <div className="text-xs text-slate-500 text-center py-6 border border-dashed border-slate-800 rounded-xl">
-              No custom URLs added — using the 6 built-in rotating classic scenes (plus any local backgrounds/ files).
-            </div>
-          ) : (
-            <div className="space-y-2">
-              {customBackdropUrls.map((url, idx) => (
-                <div
-                  key={`${url}-${idx}`}
-                  className="flex items-center justify-between gap-3 px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs"
-                >
-                  <span className="truncate text-cyan-200 font-lcd">{url}</span>
-                  <button
-                    onClick={() => {
-                      const next = customBackdropUrls.filter((_, i) => i !== idx);
-                      socket.emit('host:set-custom-backdrops', { urls: next });
-                    }}
-                    className="p-1.5 rounded bg-rose-500/20 hover:bg-rose-500/40 text-rose-300 shrink-0"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
         </div>
       )}
     </div>
