@@ -1,9 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { SlidersHorizontal, Volume2 } from 'lucide-react';
-import type { SoundboardClip, TvToast, VocalTelemetry, VoiceClip } from '../../shared/types';
+import type {
+  SoundboardClip,
+  TvToast,
+  VocalTelemetry,
+  VoiceClip,
+  WebRtcSignalMessage,
+} from '../../shared/types';
 import { getClientSessionId, useKaraokeSocket } from '../lib/socket';
 import { soundEngine } from '../lib/soundEngine';
 import { vocalAnalyzer } from '../lib/vocalAnalyzer';
+import { TvWebRtcMicReceiver } from '../lib/webrtcMic';
 import { TvHostDrawer } from '../components/tv/TvHostDrawer';
 import { TvIdleScreen } from '../components/tv/TvIdleScreen';
 import { TvOsdOverlay } from '../components/tv/TvOsdOverlay';
@@ -15,10 +22,13 @@ export function TvPage() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [toasts, setToasts] = useState<TvToast[]>([]);
   const [liveMic, setLiveMic] = useState<VocalTelemetry | null>(null);
+  const [wirelessSpeakerLive, setWirelessSpeakerLive] = useState(false);
   const pcDigitsRef = useRef('');
   const pcSessionId = useRef(`tv_host_${getClientSessionId()}`);
   const lastMicWireAtRef = useRef(0);
   const lastReplaySeqRef = useRef(0);
+  const rtcReceiverRef = useRef<TvWebRtcMicReceiver | null>(null);
+  const socketRef = useRef<ReturnType<typeof useKaraokeSocket>['socket'] | null>(null);
 
   const handleVoice = useCallback((clip: VoiceClip) => {
     soundEngine.enqueueVoice(clip);
@@ -35,12 +45,30 @@ export function TvPage() {
     soundEngine.playSoundboard(clip);
   }, []);
 
+  const handleWebRtcSignal = useCallback((msg: WebRtcSignalMessage) => {
+    if (rtcReceiverRef.current && socketRef.current) {
+      void rtcReceiverRef.current.handleSignal(msg, socketRef.current);
+    }
+  }, []);
+
   const { socket, state, connected, cloudMode, hasSupabase, roomCode } = useKaraokeSocket({
     role: 'tv',
     onVoice: handleVoice,
     onToast: handleToast,
     onSfx: handleSfx,
+    onWebRtcSignal: handleWebRtcSignal,
   });
+  socketRef.current = socket;
+
+  // Initialize & clean up TV WebRTC wireless phone mic receiver (Mode B: phone_amp)
+  useEffect(() => {
+    const receiver = new TvWebRtcMicReceiver((live) => setWirelessSpeakerLive(live));
+    rtcReceiverRef.current = receiver;
+    return () => {
+      receiver.destroy();
+      rtcReceiverRef.current = null;
+    };
+  }, []);
 
   // Unlock Web Audio + preload Platinum female announcer WAV clips on first click/key
   const unlockTvAudio = useCallback(() => {
@@ -74,26 +102,66 @@ export function TvPage() {
     };
   }, [socket]);
 
-  // Manage real-time vocal pitch & spectral analysis lifecycle per song & phase
+  // Manage real-time vocal pitch & spectral analysis lifecycle per song & MicMode
   useEffect(() => {
     if (!state) return;
     const activeSongPhase =
       state.phase === 'intro' || state.phase === 'playing' || state.phase === 'paused';
+    const hasPhoneOwner = Boolean(state.currentItem?.reservedBySessionId);
 
-    if (state.micScoringEnabled && activeSongPhase && state.currentItem) {
+    // Use local TV/PC hardware mic ONLY in 'tv_mic' mode, OR as fallback when a song has no phone session owner
+    const shouldUseLocalTvMic =
+      activeSongPhase &&
+      Boolean(state.currentItem) &&
+      (state.micMode === 'tv_mic' ||
+        ((state.micMode === 'phone_score' || state.micMode === 'phone_amp') && !hasPhoneOwner));
+
+    if (shouldUseLocalTvMic && state.currentItem) {
       lastMicWireAtRef.current = 0;
       void vocalAnalyzer.startForSong(
         state.currentItem.queueId,
-        state.phase === 'paused'
+        state.phase === 'paused',
+        'tv'
       );
       vocalAnalyzer.setPaused(state.phase === 'paused');
-    } else if (!state.micScoringEnabled) {
+    } else {
       vocalAnalyzer.release();
       setLiveMic(null);
-    } else if (!activeSongPhase) {
-      setLiveMic(null);
     }
-  }, [state?.micScoringEnabled, state?.phase, state?.currentItem?.queueId]);
+
+    // Manage Mode B (phone_amp) WebRTC wireless mic audio receiver on TV
+    if (
+      state.micMode === 'phone_amp' &&
+      activeSongPhase &&
+      state.currentItem &&
+      hasPhoneOwner
+    ) {
+      rtcReceiverRef.current?.prepareForSong(
+        state.currentItem.queueId,
+        state.currentItem.reservedBySessionId ?? null,
+        socket
+      );
+    } else {
+      rtcReceiverRef.current?.closePeer();
+    }
+  }, [
+    socket,
+    state?.micMode,
+    state?.phase,
+    state?.currentItem?.queueId,
+    state?.currentItem?.reservedBySessionId,
+  ]);
+
+  // Keep Mode B WebRTC TV speaker gain & classic videoke echo synced with Host settings
+  useEffect(() => {
+    if (!state || !rtcReceiverRef.current) return;
+    rtcReceiverRef.current.updateAudioSettings({
+      micVolume: state.micVolume ?? 100,
+      micEcho: state.micEcho ?? true,
+      paused: state.phase === 'paused',
+      tvMuted: state.muted,
+    });
+  }, [state?.micVolume, state?.micEcho, state?.phase, state?.muted, audioUnlocked]);
 
   // Reset vocal analyzer accumulators cleanly whenever Host/TV replays the current song
   useEffect(() => {
@@ -116,21 +184,23 @@ export function TvPage() {
   ]);
 
   const handleSongEnded = useCallback(() => {
-    const micTelemetry =
-      state?.micScoringEnabled && state.currentItem
+    const localSnap =
+      state?.micScoringEnabled && state.currentItem && vocalAnalyzer.isConnected()
         ? vocalAnalyzer.finalizeSong(state.currentItem.queueId)
         : null;
     setLiveMic(null);
-    socket.emit('tv:song-ended', { micTelemetry });
+    rtcReceiverRef.current?.closePeer();
+    socket.emit('tv:song-ended', { micTelemetry: localSnap });
   }, [socket, state?.micScoringEnabled, state?.currentItem]);
 
   const handleFinishWithScore = useCallback(() => {
-    const micTelemetry =
-      state?.micScoringEnabled && state.currentItem
+    const localSnap =
+      state?.micScoringEnabled && state.currentItem && vocalAnalyzer.isConnected()
         ? vocalAnalyzer.finalizeSong(state.currentItem.queueId)
         : null;
     setLiveMic(null);
-    socket.emit('host:skip', { showScore: true, micTelemetry });
+    rtcReceiverRef.current?.closePeer();
+    socket.emit('host:skip', { showScore: true, micTelemetry: localSnap });
   }, [socket, state?.micScoringEnabled, state?.currentItem]);
 
   const handleYouTubeError = useCallback(
@@ -290,7 +360,12 @@ export function TvPage() {
       )}
 
       {/* Always-on Classic Platinum OSD Overlay */}
-      <TvOsdOverlay state={state} toasts={toasts} liveMic={liveMic ?? state.micLive} />
+      <TvOsdOverlay
+        state={state}
+        toasts={toasts}
+        liveMic={state.micLive?.source === 'phone' ? state.micLive : (liveMic ?? state.micLive)}
+        wirelessSpeakerLive={wirelessSpeakerLive}
+      />
 
       {/* Subtle Hover Host Drawer Trigger (Bottom-Left) */}
       <button

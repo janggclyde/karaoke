@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { BookOpen, Disc, ListMusic, Search, User, X } from 'lucide-react';
+import { BookOpen, Disc, ListMusic, Mic, MicOff, Search, User, X } from 'lucide-react';
 import type { Song } from '../../../shared/types';
 
 interface SongbookListProps {
@@ -11,6 +11,9 @@ interface SongbookListProps {
   connected: boolean;
   queueCount: number;
   singerName: string;
+  showMicButton?: boolean;
+  micState?: 'live' | 'muted' | 'armed' | 'unarmed' | 'needs_https';
+  onMicButtonClick?: () => void;
   onOpenQueue: () => void;
   onToggleEditName: () => void;
 }
@@ -23,6 +26,9 @@ export function SongbookList({
   connected,
   queueCount,
   singerName,
+  showMicButton,
+  micState = 'unarmed',
+  onMicButtonClick,
   onOpenQueue,
   onToggleEditName,
 }: SongbookListProps) {
@@ -109,6 +115,38 @@ export function SongbookList({
           <ListMusic className="w-3.5 h-3.5 text-cyan-300" />
           <span>{queueCount}</span>
         </button>
+
+        {/* Compact Phone Mic Ready / Live Indicator Button (only when Host enables Phone Mic mode) */}
+        {showMicButton && (
+          <button
+            type="button"
+            onClick={onMicButtonClick}
+            title={
+              micState === 'live'
+                ? 'Your Phone Mic is ON AIR (tap to mute)'
+                : micState === 'armed'
+                  ? 'Phone Mic Ready — will auto-start on your song'
+                  : micState === 'needs_https'
+                    ? 'Switch to HTTPS for Phone Mic'
+                    : 'Tap once to ready your Phone Mic'
+            }
+            className={`px-2 py-1.5 rounded-lg border text-xs font-osd font-bold flex items-center gap-1 shrink-0 active:scale-95 transition-all duration-200 ${
+              micState === 'live'
+                ? 'bg-lime-400 border-lime-200 text-slate-950 shadow-[0_0_12px_rgba(163,230,53,0.5)]'
+                : micState === 'muted'
+                  ? 'bg-rose-950/85 border-rose-400/70 text-rose-200'
+                  : micState === 'armed'
+                    ? 'bg-emerald-950/85 border-emerald-400/60 text-emerald-200'
+                    : 'bg-slate-950 border-amber-400/55 text-amber-200'
+            }`}
+          >
+            {micState === 'muted' ? (
+              <MicOff className="w-3.5 h-3.5" />
+            ) : (
+              <Mic className={`w-3.5 h-3.5 ${micState === 'live' ? 'animate-pulse' : ''}`} />
+            )}
+          </button>
+        )}
 
         {/* Compact Optional Singer Name Button */}
         <button

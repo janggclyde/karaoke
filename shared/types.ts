@@ -36,13 +36,17 @@ export interface QueueItem {
   singerName: string;
   reservedAt: number;
   priority: boolean;
+  reservedBySessionId?: string | null;
 }
+
+export type MicMode = 'off' | 'tv_mic' | 'phone_score' | 'phone_amp';
 
 export type ScoreTier = 'superstar' | 'great' | 'good' | 'try_again';
 
 export interface VocalTelemetry {
   queueId: string;
   micConnected: boolean;
+  source?: 'tv' | 'phone';
   level: number; // 0-100 instantaneous vocal input meter
   pitchHz: number | null; // Fundamental vocal frequency (75..1100 Hz) when voiced
   note: string | null; // Musical note e.g. "A4", "C#4"
@@ -144,10 +148,14 @@ export interface KaraokeState {
   qrVisibleDuringPlay: boolean;
   idleBgmEnabled: boolean;
   micScoringEnabled: boolean;
+  micMode: MicMode;
+  micVolume: number; // 0-150 live phone wireless mic volume on TV (Mode B)
+  micEcho: boolean; // Classic videoke vocal echo effect on TV (Mode B)
   micLive: VocalTelemetry | null;
   selectedHostIp: string;
   availableIps: NetworkInterfaceInfo[];
   serverPort: number;
+  httpsPort?: number;
   remoteUrl: string;
   totalSongs: number;
   hallOfFame: HallOfFameEntry[];
@@ -177,4 +185,16 @@ export interface YouTubeSearchCandidate {
   channel: string;
   durationSec: number;
   thumbnail: string;
+}
+
+export interface WebRtcSignalMessage {
+  queueId: string;
+  fromSessionId: string;
+  target: 'tv' | 'phone';
+  toSessionId?: string;
+  signal: {
+    type: 'ready' | 'offer' | 'answer' | 'candidate' | 'hangup';
+    sdp?: RTCSessionDescriptionInit;
+    candidate?: RTCIceCandidateInit;
+  };
 }

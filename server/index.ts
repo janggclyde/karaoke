@@ -1,12 +1,20 @@
 import fs from 'node:fs';
 import http from 'node:http';
+import https from 'node:https';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import cors from 'cors';
 import express from 'express';
 import QRCode from 'qrcode';
+import { generate as generateSelfSigned } from 'selfsigned';
 import { Server as SocketIOServer } from 'socket.io';
-import type { SongCategory, SoundboardClip, VocalTelemetry } from '../shared/types.js';
+import type {
+  MicMode,
+  SongCategory,
+  SoundboardClip,
+  VocalTelemetry,
+  WebRtcSignalMessage,
+} from '../shared/types.js';
 import {
   deleteSong,
   getAllSongsCached,
@@ -37,6 +45,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
 const PORT = Number(process.env.PORT ?? 3456);
+const HTTPS_PORT = Number(process.env.HTTPS_PORT ?? PORT + 1);
 const app = express();
 app.use(cors());
 app.use(express.json({ limit: '5mb' }));
@@ -53,7 +62,7 @@ const io = new SocketIOServer(httpServer, {
   cors: { origin: '*' },
 });
 
-const engine = new KaraokeEngine(io, PORT);
+const engine = new KaraokeEngine(io, PORT, HTTPS_PORT);
 
 startFolderWatchers(
   () => engine.refreshCatalogStats(),
@@ -368,6 +377,18 @@ io.on('connection', (socket) => {
   socket.on('host:toggle-qr', () => engine.toggleQrDuringPlay());
   socket.on('host:toggle-idle-bgm', () => engine.toggleIdleBgm());
   socket.on('host:toggle-mic-scoring', () => engine.toggleMicScoring());
+  socket.on('host:set-mic-mode', (payload: { mode: MicMode }) => {
+    if (payload?.mode) engine.setMicMode(payload.mode);
+  });
+  socket.on('host:set-mic-volume', (payload: { volume: number }) => {
+    if (typeof payload?.volume === 'number') engine.setMicVolume(payload.volume);
+  });
+  socket.on('host:toggle-mic-echo', () => engine.toggleMicEcho());
+  socket.on('webrtc:signal', (payload: WebRtcSignalMessage) => {
+    if (payload?.queueId && payload?.signal) {
+      socket.broadcast.emit('webrtc:signal', payload);
+    }
+  });
   socket.on('host:set-ip', (payload: { address: string }) => {
     if (payload?.address) engine.setSelectedHostIp(payload.address);
   });
@@ -386,6 +407,69 @@ if (fs.existsSync(distDir)) {
   });
 }
 
+async function startCompanionHttpsServer(): Promise<void> {
+  try {
+    const certPath = path.join(ROOT_DIR, 'data', 'local-https-cert.json');
+    let keyPem = '';
+    let certPem = '';
+    if (fs.existsSync(certPath)) {
+      try {
+        const cached = JSON.parse(fs.readFileSync(certPath, 'utf8')) as {
+          key?: string;
+          cert?: string;
+        };
+        if (cached.key && cached.cert) {
+          keyPem = cached.key;
+          certPem = cached.cert;
+        }
+      } catch {
+        // regenerate if corrupted
+      }
+    }
+
+    if (!keyPem || !certPem) {
+      const ips = engine.getState().availableIps.map((i) => i.address);
+      const pems = await generateSelfSigned(
+        [{ name: 'commonName', value: 'PlatinumFamVideoke' }],
+        {
+          keyType: 'ec',
+          curve: 'P-256',
+          algorithm: 'sha256',
+          extensions: [
+            { name: 'basicConstraints', cA: false },
+            { name: 'keyUsage', digitalSignature: true, keyEncipherment: true },
+            { name: 'extKeyUsage', serverAuth: true },
+            {
+              name: 'subjectAltName',
+              altNames: [
+                { type: 2, value: 'localhost' },
+                { type: 7, ip: '127.0.0.1' },
+                ...ips.map((ip) => ({ type: 7 as const, ip })),
+              ],
+            },
+          ],
+        }
+      );
+      keyPem = pems.private;
+      certPem = pems.cert;
+      fs.mkdirSync(path.dirname(certPath), { recursive: true });
+      fs.writeFileSync(certPath, JSON.stringify({ key: keyPem, cert: certPem }));
+    }
+
+    const httpsServer = https.createServer({ key: keyPem, cert: certPem }, app);
+    io.attach(httpsServer);
+    httpsServer.on('error', () => {
+      // Optional companion HTTPS port — do not crash main HTTP server if busy
+    });
+    httpsServer.listen(HTTPS_PORT, '0.0.0.0', () => {
+      const st = engine.getState();
+      console.log(`   Phone Mic HTTPS: https://${st.selectedHostIp}:${HTTPS_PORT}/remote`);
+    });
+  } catch {
+    // non-fatal if companion HTTPS fails
+  }
+}
+
 httpServer.listen(PORT, '0.0.0.0', () => {
   const st = engine.getState();
   console.log('\n=======================================================');
@@ -396,4 +480,5 @@ httpServer.listen(PORT, '0.0.0.0', () => {
   console.log(`   Phone QR URL  : ${st.remoteUrl}`);
   console.log(`   Songbook Size : ${st.totalSongs.toLocaleString()} songs`);
   console.log('=======================================================\n');
+  void startCompanionHttpsServer();
 });

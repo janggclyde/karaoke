@@ -1,4 +1,4 @@
-import { Mic, MicOff, Pause, Sparkles } from 'lucide-react';
+import { Mic, MicOff, Pause, Radio, Smartphone, Sparkles } from 'lucide-react';
 import type { KaraokeState, TvToast, VocalTelemetry } from '../../../shared/types';
 import { QrCodeImg } from '../QrCodeImg';
 
@@ -6,9 +6,15 @@ interface TvOsdOverlayProps {
   state: KaraokeState;
   toasts: TvToast[];
   liveMic?: VocalTelemetry | null;
+  wirelessSpeakerLive?: boolean;
 }
 
-export function TvOsdOverlay({ state, toasts, liveMic }: TvOsdOverlayProps) {
+export function TvOsdOverlay({
+  state,
+  toasts,
+  liveMic,
+  wirelessSpeakerLive,
+}: TvOsdOverlayProps) {
   const isPlayingOrPaused =
     state.phase === 'playing' || state.phase === 'paused' || state.phase === 'intro';
   const nextUp = state.queue[0] ?? null;
@@ -69,7 +75,7 @@ export function TvOsdOverlay({ state, toasts, liveMic }: TvOsdOverlayProps) {
             )}
 
             {/* Live Real-Time Vocal Pitch & VU Meter Pill (tucked in top HUD so bottom lyrics stay 100% clear) */}
-            {state.micScoringEnabled && isPlayingOrPaused && (
+            {state.micMode !== 'off' && state.micScoringEnabled && isPlayingOrPaused && (
               <div className="flex flex-wrap items-center gap-2.5 pt-0.5 text-xs font-osd font-bold tracking-wider">
                 {liveMic?.micConnected ? (
                   <>
@@ -82,8 +88,22 @@ export function TvOsdOverlay({ state, toasts, liveMic }: TvOsdOverlayProps) {
                             : 'bg-slate-900/80 border-white/15 text-slate-300'
                       }`}
                     >
-                      <Mic className="w-3.5 h-3.5 text-lime-300" />
-                      <span>MIC</span>
+                      {liveMic.source === 'phone' ? (
+                        wirelessSpeakerLive ? (
+                          <Radio className="w-3.5 h-3.5 text-lime-300 animate-pulse" />
+                        ) : (
+                          <Smartphone className="w-3.5 h-3.5 text-cyan-300" />
+                        )
+                      ) : (
+                        <Mic className="w-3.5 h-3.5 text-lime-300" />
+                      )}
+                      <span>
+                        {liveMic.source === 'phone'
+                          ? wirelessSpeakerLive
+                            ? 'PHONE LIVE MIC'
+                            : 'PHONE MIC'
+                          : 'TV MIC'}
+                      </span>
                       <span className="w-16 h-2 rounded-full bg-slate-800/90 overflow-hidden inline-flex">
                         <span
                           style={{ width: `${Math.max(4, liveMic.level)}%` }}
@@ -115,7 +135,9 @@ export function TvOsdOverlay({ state, toasts, liveMic }: TvOsdOverlayProps) {
                 ) : (
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-900/80 border border-amber-400/50 text-amber-200/90">
                     <MicOff className="w-3.5 h-3.5 text-amber-300" />
-                    NO MIC DETECTED — CLASSIC SCORE FALLBACK
+                    {state.micMode === 'phone_score' || state.micMode === 'phone_amp'
+                      ? 'WAITING FOR SINGER PHONE MIC — CLASSIC FALLBACK READY'
+                      : 'NO TV MIC DETECTED — CLASSIC SCORE FALLBACK'}
                   </span>
                 )}
               </div>

@@ -27,7 +27,8 @@ Classic 2000s Platinum / Megapro Filipino Karaoke web app with dual **Local Wi-F
   - `src/lib/socket.ts` — Unified `KaraokeTransport` switching automatically between Local Socket.IO and Vercel/Supabase Realtime Broadcast
   - `src/lib/cloudEngine.ts` — Browser-hosted TV room engine for Vercel (`SUPABASE_URL`, `SUPABASE_ANON_KEY`, zero SQL tables required)
   - `src/lib/soundEngine.ts` — Preloaded `/audio/*.wav` Platinum female digit voiceover queue, Web Audio SFX (score roll ticks, fanfare, applause, cheer, drumroll, airhorn, lounge BGM)
-  - `src/lib/vocalAnalyzer.ts` — Real-time Web Audio vocal band-pass + `pitchy` (McLeod Pitch Method Hz/clarity/cent accuracy) + `meyda` (RMS/spectral flatness/chroma diatonic key consistency) analyzer streaming `tv:mic-telemetry`
+  - `src/lib/vocalAnalyzer.ts` — Real-time Web Audio vocal band-pass + `pitchy` (McLeod Pitch Method Hz/clarity/cent accuracy) + `meyda` (RMS/spectral flatness/chroma diatonic key consistency) analyzer streaming `tv:mic-telemetry` (on `/tv` or auto-activated on singer's `/remote` phone)
+  - `src/lib/webrtcMic.ts` — Mode B (`phone_amp`) WebRTC low-latency wireless phone mic sender & TV vocal EQ + compressor + classic videoke slapback echo receiver
   - `src/lib/catalogStore.ts` — Compact `/catalog.json` decoder + custom song overlay
   - `src/components/tv/` — `VideoPlayer` (direct fullscreen YouTube IFrame + HTML5 `<video>`), `TvIdleScreen`, `TvOsdOverlay`, `TvScoreScreen`, `TvHostDrawer`
   - `src/components/remote/` — Minimalist read-only virtualized `SongbookList` (single slim search bar, no system title or genre filters to maximize song space) + docked tactile `NumberKeypad` (strictly Reserve-only, live TV digit voiceover)

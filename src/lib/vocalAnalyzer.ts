@@ -107,6 +107,8 @@ export class RealtimeVocalAnalyzer {
   private activeQueueId = '';
   private paused = false;
   private micConnected = false;
+  private hasPermission = false;
+  private sourceKind: 'tv' | 'phone' = 'tv';
   private permissionError: string | null = null;
   private selectedDeviceId: string = localStorage.getItem(MIC_DEVICE_STORAGE_KEY) ?? '';
 
@@ -163,6 +165,48 @@ export class RealtimeVocalAnalyzer {
     return this.micConnected;
   }
 
+  hasMicPermission(): boolean {
+    return this.hasPermission || this.micConnected;
+  }
+
+  getActiveStream(): MediaStream | null {
+    return this.stream;
+  }
+
+  /**
+   * Call inside a direct user tap (e.g. tapping RESERVE or "Ready My Mic" on /remote)
+   * so mobile iOS Safari / Android Chrome grants microphone permission for the session,
+   * then immediately releases the hardware mic while the singer waits in the queue.
+   */
+  async warmUpPermission(): Promise<boolean> {
+    if (this.hasPermission || this.micConnected) return true;
+    if (typeof window !== 'undefined' && !window.isSecureContext) {
+      this.permissionError = 'HTTPS required on mobile browsers for microphone access';
+      return false;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      this.permissionError = 'Microphone API unavailable in this browser';
+      return false;
+    }
+    try {
+      const tempStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      tempStream.getTracks().forEach((t) => t.stop());
+      this.hasPermission = true;
+      this.permissionError = null;
+      return true;
+    } catch (err) {
+      this.permissionError =
+        err instanceof Error ? err.message : 'Microphone permission denied';
+      return false;
+    }
+  }
+
   async listDevices(): Promise<AudioInputDevice[]> {
     if (!navigator.mediaDevices?.enumerateDevices) return [];
     try {
@@ -196,16 +240,24 @@ export class RealtimeVocalAnalyzer {
    * Starts or attaches the real-time vocal analyzer to a specific queued song performance.
    * Resets song accumulators cleanly whenever `queueId` changes.
    */
-  async startForSong(queueId: string, isPaused: boolean): Promise<boolean> {
+  async startForSong(
+    queueId: string,
+    isPaused: boolean,
+    source: 'tv' | 'phone' = 'tv'
+  ): Promise<boolean> {
+    this.sourceKind = source;
     if (this.activeQueueId !== queueId) {
       this.resetSongAccumulators(queueId);
     }
     this.paused = isPaused;
 
     const ok = await this.ensureStream();
-    if (ok && this.pollTimer === null) {
-      this.lastTickAt = performance.now();
-      this.pollTimer = window.setInterval(() => this.processFrame(), POLL_INTERVAL_MS);
+    if (ok) {
+      this.hasPermission = true;
+      if (this.pollTimer === null) {
+        this.lastTickAt = performance.now();
+        this.pollTimer = window.setInterval(() => this.processFrame(), POLL_INTERVAL_MS);
+      }
     }
     this.emitSnapshot();
     return ok;
@@ -524,6 +576,7 @@ export class RealtimeVocalAnalyzer {
     return {
       queueId: this.activeQueueId,
       micConnected: this.micConnected,
+      source: this.sourceKind,
       level: this.liveLevel,
       pitchHz: this.livePitchHz,
       note: this.liveNote,

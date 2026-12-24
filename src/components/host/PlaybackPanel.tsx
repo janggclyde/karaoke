@@ -1,20 +1,43 @@
 import {
   ExternalLink,
   Mic,
+  MicOff,
   Music,
   Pause,
   Play,
   QrCode,
+  Radio,
   RotateCcw,
   SkipForward,
+  Smartphone,
+  Sparkles,
   Trophy,
   Volume2,
   VolumeX,
   Wifi,
 } from 'lucide-react';
-import type { KaraokeState } from '../../../shared/types';
+import type { KaraokeState, MicMode } from '../../../shared/types';
 import type { KaraokeTransport } from '../../lib/socket';
 import { QrCodeImg } from '../QrCodeImg';
+
+const MIC_MODE_OPTIONS: Array<{
+  mode: MicMode;
+  label: string;
+  desc: string;
+}> = [
+  { mode: 'off', label: 'OFF (CLASSIC)', desc: 'Classic Platinum family score curve' },
+  { mode: 'tv_mic', label: 'TV / PC MIC', desc: 'Score using microphone plugged into TV/PC' },
+  {
+    mode: 'phone_score',
+    label: 'PHONE MIC (SCORE)',
+    desc: 'Auto-activates singer phone mic for vocal scoring when their song plays',
+  },
+  {
+    mode: 'phone_amp',
+    label: 'PHONE LIVE MIC + SCORE',
+    desc: 'Auto-activates singer phone for TV speaker voice audio + echo + vocal scoring',
+  },
+];
 
 interface PlaybackPanelProps {
   state: KaraokeState;
@@ -190,63 +213,144 @@ export function PlaybackPanel({ state, socket, roomCode }: PlaybackPanelProps) {
             <Music className="w-4 h-4" />
             IDLE BGM: {state.idleBgmEnabled ? 'ON' : 'OFF'}
           </button>
-
-          <button
-            onClick={() => socket.emit('host:toggle-mic-scoring')}
-            className={`px-3 py-2 rounded-xl border text-xs font-osd font-bold tracking-wider flex items-center gap-1.5 active:scale-95 transition-all duration-200 ${
-              state.micScoringEnabled
-                ? 'bg-lime-950/75 border-lime-400/65 text-lime-200 shadow-[0_0_12px_rgba(163,230,53,0.18)]'
-                : 'bg-slate-950 border-slate-800 text-slate-400 hover:border-slate-600'
-            }`}
-          >
-            <Mic className="w-4 h-4" />
-            MIC VOCAL SCORE: {state.micScoringEnabled ? 'ON' : 'OFF'}
-          </button>
         </div>
 
-        {/* Live Synchronized TV Microphone Telemetry Readout on Host Dashboard */}
-        {state.micScoringEnabled && state.currentItem && (
-          <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-slate-950/85 border border-slate-800 text-xs">
-            {state.micLive?.micConnected ? (
-              <>
-                <div className="flex items-center gap-2.5 min-w-[180px]">
-                  <span className="inline-flex items-center gap-1 font-osd font-bold text-lime-300 tracking-wider">
-                    <Mic className="w-3.5 h-3.5" /> TV MIC LIVE
-                  </span>
-                  <div className="w-24 h-2 rounded-full bg-slate-800 overflow-hidden">
-                    <div
-                      style={{ width: `${Math.max(4, state.micLive.level)}%` }}
-                      className="h-full rounded-full bg-gradient-to-r from-lime-400 to-emerald-300 transition-all duration-300"
-                    />
-                  </div>
-                  {state.micLive.note && (
-                    <span className="px-1.5 py-0.5 rounded bg-blue-950 border border-yellow-400/50 font-lcd font-bold text-yellow-300">
-                      ♪ {state.micLive.note}
-                    </span>
-                  )}
-                </div>
-                <div className="flex flex-wrap items-center gap-3 font-osd text-slate-300">
-                  <span>
-                    PITCH <strong className="font-lcd text-lime-300">{state.micLive.pitchAccuracy}%</strong>
-                  </span>
-                  <span>
-                    SUSTAIN <strong className="font-lcd text-yellow-300">{state.micLive.sustainAndFlow}%</strong>
-                  </span>
-                  <span>
-                    PROJ <strong className="font-lcd text-cyan-300">{state.micLive.voiceProjection}%</strong>
-                  </span>
-                  {state.micLive.detectedKey && (
-                    <span className="text-slate-400">({state.micLive.detectedKey})</span>
-                  )}
-                </div>
-              </>
-            ) : (
-              <div className="text-slate-400 font-osd tracking-wide">
-                Waiting for TV browser microphone permission — falls back to Classic Score if no mic is connected on TV.
-              </div>
-            )}
+        {/* Host Settings: Toggleable Microphone & Singer Phone Auto-Mic Modes */}
+        <div className="rounded-xl bg-slate-950/85 border border-slate-800 p-3 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-osd font-bold tracking-wider text-yellow-300 uppercase flex items-center gap-1.5">
+              <Mic className="w-4 h-4 text-lime-300" />
+              MICROPHONE &amp; SINGER AUTO-MIC MODE
+            </div>
+            <span className="text-[11px] text-slate-400">
+              {MIC_MODE_OPTIONS.find((o) => o.mode === (state.micMode ?? 'phone_score'))?.desc}
+            </span>
           </div>
-        )}
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {MIC_MODE_OPTIONS.map((opt) => {
+              const active = (state.micMode ?? 'phone_score') === opt.mode;
+              return (
+                <button
+                  key={opt.mode}
+                  type="button"
+                  onClick={() => socket.emit('host:set-mic-mode', { mode: opt.mode })}
+                  className={`px-2.5 py-2 rounded-xl border text-xs font-osd font-bold tracking-wider flex items-center justify-center gap-1.5 active:scale-95 transition-all ${
+                    active
+                      ? opt.mode === 'off'
+                        ? 'bg-slate-800 border-slate-500 text-white'
+                        : opt.mode === 'phone_amp'
+                          ? 'bg-emerald-500/25 border-lime-400 text-lime-200 shadow-[0_0_14px_rgba(163,230,53,0.25)]'
+                          : 'bg-cyan-500/20 border-cyan-400 text-cyan-200 shadow-[0_0_14px_rgba(34,211,238,0.2)]'
+                      : 'bg-slate-900/90 border-slate-800 text-slate-400 hover:border-slate-600 hover:text-slate-200'
+                  }`}
+                >
+                  {opt.mode === 'off' ? (
+                    <MicOff className="w-3.5 h-3.5 shrink-0" />
+                  ) : opt.mode === 'tv_mic' ? (
+                    <Mic className="w-3.5 h-3.5 shrink-0" />
+                  ) : opt.mode === 'phone_score' ? (
+                    <Smartphone className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <Radio className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span className="truncate">{opt.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Mode B Controls: Wireless TV Speaker Mic Volume & Classic Videoke Vocal Echo */}
+          {state.micMode === 'phone_amp' && (
+            <div className="flex flex-wrap items-center gap-3 pt-1 border-t border-slate-800/90 animate-fade-in">
+              <div className="flex items-center gap-2 flex-1 min-w-[200px]">
+                <span className="text-xs font-osd font-bold text-lime-300 tracking-wider whitespace-nowrap">
+                  VOICE VOL
+                </span>
+                <input
+                  type="range"
+                  min={0}
+                  max={150}
+                  value={state.micVolume ?? 100}
+                  onChange={(e) =>
+                    socket.emit('host:set-mic-volume', { volume: Number(e.target.value) })
+                  }
+                  className="flex-1 accent-lime-400 cursor-pointer"
+                />
+                <span className="font-lcd text-xs text-yellow-300 w-10 text-right">
+                  {state.micVolume ?? 100}%
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => socket.emit('host:toggle-mic-echo')}
+                className={`px-3 py-1.5 rounded-lg border text-xs font-osd font-bold tracking-wider flex items-center gap-1.5 active:scale-95 transition-all ${
+                  state.micEcho
+                    ? 'bg-amber-500/20 border-amber-400/70 text-amber-200'
+                    : 'bg-slate-900 border-slate-700 text-slate-400'
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                VOCAL ECHO: {state.micEcho ? 'ON' : 'OFF'}
+              </button>
+            </div>
+          )}
+
+          {/* Live Synchronized Microphone Telemetry Readout on Host Dashboard */}
+          {state.micMode !== 'off' && state.currentItem && (
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1.5 border-t border-slate-800/90 text-xs">
+              {state.micLive?.micConnected ? (
+                <>
+                  <div className="flex items-center gap-2.5 min-w-[180px]">
+                    <span className="inline-flex items-center gap-1 font-osd font-bold text-lime-300 tracking-wider">
+                      {state.micLive.source === 'phone' ? (
+                        <>
+                          <Smartphone className="w-3.5 h-3.5" /> SINGER PHONE LIVE
+                        </>
+                      ) : (
+                        <>
+                          <Mic className="w-3.5 h-3.5" /> TV MIC LIVE
+                        </>
+                      )}
+                    </span>
+                    <div className="w-24 h-2 rounded-full bg-slate-800 overflow-hidden">
+                      <div
+                        style={{ width: `${Math.max(4, state.micLive.level)}%` }}
+                        className="h-full rounded-full bg-gradient-to-r from-lime-400 to-emerald-300 transition-all duration-300"
+                      />
+                    </div>
+                    {state.micLive.note && (
+                      <span className="px-1.5 py-0.5 rounded bg-blue-950 border border-yellow-400/50 font-lcd font-bold text-yellow-300">
+                        ♪ {state.micLive.note}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3 font-osd text-slate-300">
+                    <span>
+                      PITCH <strong className="font-lcd text-lime-300">{state.micLive.pitchAccuracy}%</strong>
+                    </span>
+                    <span>
+                      SUSTAIN <strong className="font-lcd text-yellow-300">{state.micLive.sustainAndFlow}%</strong>
+                    </span>
+                    <span>
+                      PROJ <strong className="font-lcd text-cyan-300">{state.micLive.voiceProjection}%</strong>
+                    </span>
+                    {state.micLive.detectedKey && (
+                      <span className="text-slate-400">({state.micLive.detectedKey})</span>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <div className="text-slate-400 font-osd tracking-wide">
+                  {state.micMode === 'phone_score' || state.micMode === 'phone_amp'
+                    ? 'Waiting for singer phone mic to activate — automatically falls back to Classic Score if unavailable.'
+                    : 'Waiting for TV browser microphone permission — falls back to Classic Score if no mic is connected.'}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* QR Code & LAN Wi-Fi Adapter Selector */}

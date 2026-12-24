@@ -10,13 +10,14 @@ import {
   QrCode,
   RotateCcw,
   SkipForward,
+  Sparkles,
   Trash2,
   Trophy,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
-import type { KaraokeState, SoundboardClip } from '../../../shared/types';
+import type { KaraokeState, MicMode, SoundboardClip } from '../../../shared/types';
 import type { KaraokeTransport } from '../../lib/socket';
 import { vocalAnalyzer, type AudioInputDevice } from '../../lib/vocalAnalyzer';
 
@@ -191,49 +192,102 @@ export function TvHostDrawer({
                 Idle BGM: {state.idleBgmEnabled ? 'ON' : 'OFF'}
               </button>
               <button
-                onClick={() => socket.emit('host:toggle-mic-scoring')}
-                className={`px-3 py-2 rounded-lg border flex items-center justify-center gap-1.5 ${
-                  state.micScoringEnabled
-                    ? 'bg-lime-950/70 border-lime-400/60 text-lime-200'
-                    : 'bg-slate-900 border-slate-700 text-slate-400'
-                }`}
-              >
-                <Mic className="w-4 h-4" />
-                Mic Score: {state.micScoringEnabled ? 'ON' : 'OFF'}
-              </button>
-              <button
                 onClick={toggleFullscreen}
-                className="px-3 py-2 rounded-lg border bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800 flex items-center justify-center gap-1.5"
+                className="col-span-2 px-3 py-2 rounded-lg border bg-slate-900 border-slate-700 text-slate-200 hover:bg-slate-800 flex items-center justify-center gap-1.5"
               >
                 <Maximize className="w-4 h-4" />
                 Fullscreen [F]
               </button>
             </div>
 
-            {/* TV Microphone Input Selector */}
-            {state.micScoringEnabled && micDevices.length > 0 && (
-              <div className="bg-slate-900/90 border border-slate-800 rounded-xl px-3 py-2 space-y-1">
-                <label className="block text-[10px] font-osd tracking-wider text-lime-300 uppercase">
-                  Vocal Microphone Input (Pitchy + Meyda DSP)
-                </label>
-                <select
-                  value={selectedMicId}
-                  onChange={(e) => {
-                    const id = e.target.value;
-                    setSelectedMicId(id);
-                    void vocalAnalyzer.selectDevice(id);
-                  }}
-                  className="w-full px-2 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white outline-none focus:border-yellow-400"
-                >
-                  <option value="">System Default Microphone</option>
-                  {micDevices.map((d) => (
-                    <option key={d.deviceId} value={d.deviceId}>
-                      {d.label}
-                    </option>
-                  ))}
-                </select>
+            {/* Mic Mode Selector (Off / TV Mic / Singer Phone Score / Singer Phone Live TV Audio + Score) */}
+            <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-2.5 space-y-2">
+              <div className="text-[10px] font-osd tracking-wider text-yellow-300 uppercase flex items-center gap-1.5">
+                <Mic className="w-3.5 h-3.5 text-lime-300" />
+                Mic &amp; Singer Auto-Mic Mode
               </div>
-            )}
+              <div className="grid grid-cols-2 gap-1.5 text-[11px] font-osd font-bold">
+                {(
+                  [
+                    ['off', 'OFF (Classic)'],
+                    ['tv_mic', 'TV / PC Mic'],
+                    ['phone_score', 'Phone: Score'],
+                    ['phone_amp', 'Phone: Live + Score'],
+                  ] as Array<[MicMode, string]>
+                ).map(([mode, label]) => {
+                  const active = (state.micMode ?? 'phone_score') === mode;
+                  return (
+                    <button
+                      key={mode}
+                      onClick={() => socket.emit('host:set-mic-mode', { mode })}
+                      className={`px-2 py-1.5 rounded-lg border transition-all ${
+                        active
+                          ? 'bg-lime-500/25 border-lime-400 text-lime-200'
+                          : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {state.micMode === 'phone_amp' && (
+                <div className="space-y-2 pt-1.5 border-t border-slate-800 text-xs">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[10px] font-osd text-lime-300">VOICE VOL</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={150}
+                      value={state.micVolume ?? 100}
+                      onChange={(e) =>
+                        socket.emit('host:set-mic-volume', { volume: Number(e.target.value) })
+                      }
+                      className="flex-1 accent-lime-400"
+                    />
+                    <span className="font-lcd text-[11px] text-yellow-300 w-9 text-right">
+                      {state.micVolume ?? 100}%
+                    </span>
+                  </div>
+                  <button
+                    onClick={() => socket.emit('host:toggle-mic-echo')}
+                    className={`w-full py-1.5 rounded-lg border text-xs font-osd font-bold flex items-center justify-center gap-1.5 ${
+                      state.micEcho
+                        ? 'bg-amber-500/20 border-amber-400/70 text-amber-200'
+                        : 'bg-slate-950 border-slate-800 text-slate-400'
+                    }`}
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    Vocal Echo: {state.micEcho ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+              )}
+
+              {state.micMode === 'tv_mic' && micDevices.length > 0 && (
+                <div className="pt-1.5 border-t border-slate-800 space-y-1">
+                  <label className="block text-[10px] font-osd tracking-wider text-cyan-300 uppercase">
+                    TV / PC Hardware Mic Input
+                  </label>
+                  <select
+                    value={selectedMicId}
+                    onChange={(e) => {
+                      const id = e.target.value;
+                      setSelectedMicId(id);
+                      void vocalAnalyzer.selectDevice(id);
+                    }}
+                    className="w-full px-2 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white outline-none focus:border-yellow-400"
+                  >
+                    <option value="">System Default Microphone</option>
+                    {micDevices.map((d) => (
+                      <option key={d.deviceId} value={d.deviceId}>
+                        {d.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
           </div>
 
           {/* Soundboard SFX */}

@@ -4,6 +4,7 @@ import type { Server as SocketIOServer } from 'socket.io';
 import { computeSynchronizedScore } from '../shared/scoring.js';
 import type {
   KaraokeState,
+  MicMode,
   NetworkInterfaceInfo,
   QueueItem,
   ReserveResponse,
@@ -76,7 +77,7 @@ export class KaraokeEngine {
   private failedYoutubeIds = new Map<number, Set<string>>();
   private healingSongIds = new Set<number>();
 
-  constructor(io: SocketIOServer, serverPort: number) {
+  constructor(io: SocketIOServer, serverPort: number, httpsPort?: number) {
     this.io = io;
     const availableIps = detectNetworkInterfaces();
     const savedIp = getSetting('selectedHostIp');
@@ -84,6 +85,15 @@ export class KaraokeEngine {
       savedIp && availableIps.some((i) => i.address === savedIp)
         ? savedIp
         : availableIps[0].address;
+
+    const validMicModes: MicMode[] = ['off', 'tv_mic', 'phone_score', 'phone_amp'];
+    const rawSavedMode = getSetting('micMode') as MicMode | null;
+    const initialMicMode: MicMode =
+      rawSavedMode && validMicModes.includes(rawSavedMode)
+        ? rawSavedMode
+        : getSetting('micScoringEnabled') === 'false'
+          ? 'off'
+          : 'phone_score';
 
     this.state = {
       phase: 'idle',
@@ -100,11 +110,15 @@ export class KaraokeEngine {
       muted: false,
       qrVisibleDuringPlay: (getSetting('qrVisibleDuringPlay') ?? 'true') === 'true',
       idleBgmEnabled: (getSetting('idleBgmEnabled') ?? 'false') === 'true',
-      micScoringEnabled: (getSetting('micScoringEnabled') ?? 'true') === 'true',
+      micScoringEnabled: initialMicMode !== 'off',
+      micMode: initialMicMode,
+      micVolume: Number(getSetting('micVolume') ?? 100),
+      micEcho: (getSetting('micEcho') ?? 'true') === 'true',
       micLive: null,
       selectedHostIp,
       availableIps,
       serverPort,
+      httpsPort,
       remoteUrl: `http://${selectedHostIp}:${serverPort}/remote`,
       totalSongs: getTotalSongCount(),
       hallOfFame: getHallOfFame(15),
@@ -306,6 +320,7 @@ export class KaraokeEngine {
       singerName,
       reservedAt: Date.now(),
       priority: Boolean(params.priority),
+      reservedBySessionId: params.sessionId ?? null,
     };
 
     if (params.priority) {
@@ -370,9 +385,24 @@ export class KaraokeEngine {
   }
 
   updateMicTelemetry(telemetry: VocalTelemetry): void {
-    if (!this.state.micScoringEnabled || !this.state.currentItem) return;
+    if (this.state.micMode === 'off' || !this.state.micScoringEnabled || !this.state.currentItem) {
+      return;
+    }
     if (telemetry.queueId !== this.state.currentItem.queueId) return;
     if (this.state.phase === 'scoring' || this.state.phase === 'idle') return;
+
+    // Source priority: in tv_mic mode ignore phone telemetry; in phone_* modes prefer phone telemetry once connected
+    if (this.state.micMode === 'tv_mic' && telemetry.source === 'phone') return;
+    if (
+      (this.state.micMode === 'phone_score' || this.state.micMode === 'phone_amp') &&
+      this.state.micLive?.queueId === this.state.currentItem.queueId &&
+      this.state.micLive?.source === 'phone' &&
+      this.state.micLive?.micConnected &&
+      telemetry.source === 'tv'
+    ) {
+      return;
+    }
+
     this.state.micLive = telemetry;
     this.broadcastState();
   }
@@ -561,12 +591,32 @@ export class KaraokeEngine {
     this.broadcastState();
   }
 
-  toggleMicScoring(): void {
-    this.state.micScoringEnabled = !this.state.micScoringEnabled;
-    if (!this.state.micScoringEnabled) {
-      this.state.micLive = null;
-    }
+  setMicMode(mode: MicMode): void {
+    const valid: MicMode[] = ['off', 'tv_mic', 'phone_score', 'phone_amp'];
+    if (!valid.includes(mode)) return;
+    this.state.micMode = mode;
+    this.state.micScoringEnabled = mode !== 'off';
+    this.state.micLive = null;
+    setSetting('micMode', mode);
     setSetting('micScoringEnabled', String(this.state.micScoringEnabled));
+    this.broadcastState();
+  }
+
+  toggleMicScoring(): void {
+    const nextMode: MicMode = this.state.micMode === 'off' ? 'phone_score' : 'off';
+    this.setMicMode(nextMode);
+  }
+
+  setMicVolume(volume: number): void {
+    const clamped = Math.max(0, Math.min(150, Math.round(volume)));
+    this.state.micVolume = clamped;
+    setSetting('micVolume', String(clamped));
+    this.broadcastState();
+  }
+
+  toggleMicEcho(): void {
+    this.state.micEcho = !this.state.micEcho;
+    setSetting('micEcho', String(this.state.micEcho));
     this.broadcastState();
   }
 
