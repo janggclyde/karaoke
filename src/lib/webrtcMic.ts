@@ -1,4 +1,4 @@
-import type { WebRtcSignalMessage } from '../../shared/types';
+import type { WebRtcLinkStatus, WebRtcSignalMessage } from '../../shared/types';
 import type { KaraokeTransport } from './socket';
 
 const RTC_CONFIG: RTCConfiguration = {
@@ -6,19 +6,30 @@ const RTC_CONFIG: RTCConfiguration = {
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
   ],
+  iceCandidatePoolSize: 2,
 };
 
 function tuneOpusLowLatencySdp(sdp: string): string {
-  // Hint Opus codec to use 10ms packetization & mono voice optimization for snappy karaoke vocals
+  // Match Opus payload type dynamically across Chrome, Safari, Edge, and Firefox
+  const opusMatch = sdp.match(/a=rtpmap:(\d+)\s+opus\/48000/i);
+  if (!opusMatch) return sdp;
+  const pt = opusMatch[1];
+  const lowLatencyParams =
+    'minptime=10;ptime=10;maxptime=20;useinbandfec=1;usedtx=0;cbr=1;stereo=0;sprop-stereo=0;maxaveragebitrate=64000';
+  const fmtpRegex = new RegExp(`a=fmtp:${pt}\\s+[^\\r\\n]+`, 'i');
+  if (fmtpRegex.test(sdp)) {
+    return sdp.replace(fmtpRegex, `a=fmtp:${pt} ${lowLatencyParams}`);
+  }
   return sdp.replace(
-    /a=fmtp:(\d+) minptime=10;useinbandfec=1/g,
-    'a=fmtp:$1 minptime=10;ptime=10;useinbandfec=1;stereo=0;maxaveragebitrate=64000'
+    new RegExp(`(a=rtpmap:${pt}\\s+opus\\/48000[^\\r\\n]*\\r?\\n)`, 'i'),
+    `$1a=fmtp:${pt} ${lowLatencyParams}\r\n`
   );
 }
 
 /**
  * Runs on the Singer's Phone (`/remote`) in Mode B (`phone_amp`) ONLY while their
  * queued song is currently playing (`currentItem.reservedBySessionId === mySessionId`).
+ * Includes automatic offer retry + Wi-Fi ICE self-healing so handshake races never stall.
  */
 export class PhoneWebRtcMicSender {
   private pc: RTCPeerConnection | null = null;
@@ -26,8 +37,12 @@ export class PhoneWebRtcMicSender {
   private sessionId: string;
   private stream: MediaStream;
   private transport: KaraokeTransport;
-  private onStateChange?: (status: 'connecting' | 'live' | 'closed') => void;
+  private onStateChange?: (status: WebRtcLinkStatus) => void;
   private pendingCandidates: RTCIceCandidateInit[] = [];
+  private offerRetryTimer: number | null = null;
+  private reconnectTimer: number | null = null;
+  private hadLiveConnection = false;
+  private connectingInFlight = false;
   private destroyed = false;
 
   constructor(params: {
@@ -35,7 +50,7 @@ export class PhoneWebRtcMicSender {
     sessionId: string;
     stream: MediaStream;
     transport: KaraokeTransport;
-    onStateChange?: (status: 'connecting' | 'live' | 'closed') => void;
+    onStateChange?: (status: WebRtcLinkStatus) => void;
   }) {
     this.queueId = params.queueId;
     this.sessionId = params.sessionId;
@@ -45,21 +60,89 @@ export class PhoneWebRtcMicSender {
     void this.connect();
   }
 
-  private async connect(): Promise<void> {
-    this.cleanupPeerOnly();
-    if (this.destroyed || typeof RTCPeerConnection === 'undefined') return;
+  resync(): void {
+    if (this.destroyed) return;
+    void this.connect();
+  }
 
-    this.onStateChange?.('connecting');
+  private clearTimers(): void {
+    if (this.offerRetryTimer !== null) {
+      clearTimeout(this.offerRetryTimer);
+      this.offerRetryTimer = null;
+    }
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private scheduleOfferRetry(expectedPc: RTCPeerConnection): void {
+    if (this.offerRetryTimer !== null) clearTimeout(this.offerRetryTimer);
+    this.offerRetryTimer = window.setTimeout(() => {
+      if (this.destroyed || this.pc !== expectedPc) return;
+      const st = expectedPc.connectionState;
+      const iceSt = expectedPc.iceConnectionState;
+      if (st !== 'connected' && iceSt !== 'connected' && iceSt !== 'completed') {
+        void this.connect();
+      }
+    }, 2400);
+  }
+
+  private scheduleReconnect(delayMs: number, expectedPc: RTCPeerConnection): void {
+    if (this.reconnectTimer !== null) return;
+    this.reconnectTimer = window.setTimeout(() => {
+      this.reconnectTimer = null;
+      if (this.destroyed || this.pc !== expectedPc) return;
+      const st = expectedPc.connectionState;
+      const iceSt = expectedPc.iceConnectionState;
+      if (st !== 'connected' && iceSt !== 'connected' && iceSt !== 'completed') {
+        void this.connect();
+      }
+    }, delayMs);
+  }
+
+  private async connect(): Promise<void> {
+    if (this.destroyed || this.connectingInFlight || typeof RTCPeerConnection === 'undefined') {
+      return;
+    }
+    this.connectingInFlight = true;
+    this.clearTimers();
+    this.cleanupPeerOnly();
+
+    this.onStateChange?.(this.hadLiveConnection ? 'reconnecting' : 'connecting');
     const pc = new RTCPeerConnection(RTC_CONFIG);
     this.pc = pc;
     this.pendingCandidates = [];
 
     for (const track of this.stream.getAudioTracks()) {
-      pc.addTrack(track, this.stream);
+      if ('contentHint' in track) {
+        try {
+          track.contentHint = 'speech';
+        } catch {
+          // ignore
+        }
+      }
+      const sender = pc.addTrack(track, this.stream);
+      try {
+        const params = sender.getParameters();
+        if (!params.encodings || params.encodings.length === 0) {
+          params.encodings = [{}];
+        }
+        const enc = params.encodings[0] as RTCRtpEncodingParameters & {
+          priority?: 'very-low' | 'low' | 'medium' | 'high';
+          networkPriority?: 'very-low' | 'low' | 'medium' | 'high';
+        };
+        enc.maxBitrate = 64000;
+        enc.priority = 'high';
+        enc.networkPriority = 'high';
+        void sender.setParameters(params).catch(() => {});
+      } catch {
+        // ignore browsers that disallow immediate setParameters
+      }
     }
 
     pc.onicecandidate = (ev) => {
-      if (ev.candidate && !this.destroyed) {
+      if (ev.candidate && !this.destroyed && this.pc === pc) {
         const msg: WebRtcSignalMessage = {
           queueId: this.queueId,
           fromSessionId: this.sessionId,
@@ -73,18 +156,28 @@ export class PhoneWebRtcMicSender {
       }
     };
 
-    pc.onconnectionstatechange = () => {
-      if (this.destroyed) return;
-      if (pc.connectionState === 'connected') {
+    const evaluateState = () => {
+      if (this.destroyed || this.pc !== pc) return;
+      const st = pc.connectionState;
+      const ice = pc.iceConnectionState;
+
+      if (st === 'connected' || ice === 'connected' || ice === 'completed') {
+        this.hadLiveConnection = true;
+        this.clearTimers();
         this.onStateChange?.('live');
-      } else if (
-        pc.connectionState === 'failed' ||
-        pc.connectionState === 'closed' ||
-        pc.connectionState === 'disconnected'
-      ) {
-        this.onStateChange?.('closed');
+      } else if (st === 'failed' || ice === 'failed') {
+        this.onStateChange?.('reconnecting');
+        this.scheduleReconnect(650, pc);
+      } else if (st === 'disconnected' || ice === 'disconnected') {
+        this.onStateChange?.('reconnecting');
+        this.scheduleReconnect(1600, pc);
+      } else if (st === 'closed') {
+        this.onStateChange?.('idle');
       }
     };
+
+    pc.onconnectionstatechange = evaluateState;
+    pc.oniceconnectionstatechange = evaluateState;
 
     try {
       const rawOffer = await pc.createOffer({
@@ -104,12 +197,17 @@ export class PhoneWebRtcMicSender {
         target: 'tv',
         signal: {
           type: 'offer',
-          sdp: pc.localDescription ? { type: pc.localDescription.type, sdp: pc.localDescription.sdp } : tunedOffer,
+          sdp: pc.localDescription
+            ? { type: pc.localDescription.type, sdp: pc.localDescription.sdp }
+            : tunedOffer,
         },
       };
       this.transport.emit('webrtc:signal', msg);
+      this.scheduleOfferRetry(pc);
     } catch {
-      this.onStateChange?.('closed');
+      this.scheduleReconnect(1200, pc);
+    } finally {
+      this.connectingInFlight = false;
     }
   }
 
@@ -118,7 +216,7 @@ export class PhoneWebRtcMicSender {
     if (msg.target !== 'phone' || msg.queueId !== this.queueId) return;
     if (msg.toSessionId && msg.toSessionId !== this.sessionId) return;
 
-    // If TV just switched into phone_amp mode or unlocked audio, send a fresh offer immediately
+    // If TV just switched into phone_amp mode, resynced, or unlocked audio, send a fresh offer immediately
     if (msg.signal.type === 'ready') {
       await this.connect();
       return;
@@ -127,6 +225,7 @@ export class PhoneWebRtcMicSender {
     if (!this.pc) return;
 
     if (msg.signal.type === 'answer' && msg.signal.sdp) {
+      if (this.pc.signalingState !== 'have-local-offer') return;
       try {
         await this.pc.setRemoteDescription(new RTCSessionDescription(msg.signal.sdp));
         for (const c of this.pendingCandidates) {
@@ -153,6 +252,7 @@ export class PhoneWebRtcMicSender {
       try {
         this.pc.onicecandidate = null;
         this.pc.onconnectionstatechange = null;
+        this.pc.oniceconnectionstatechange = null;
         this.pc.close();
       } catch {
         // ignore
@@ -164,6 +264,7 @@ export class PhoneWebRtcMicSender {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.clearTimers();
     const hangup: WebRtcSignalMessage = {
       queueId: this.queueId,
       fromSessionId: this.sessionId,
@@ -172,14 +273,20 @@ export class PhoneWebRtcMicSender {
     };
     this.transport.emit('webrtc:signal', hangup);
     this.cleanupPeerOnly();
-    this.onStateChange?.('closed');
+    this.onStateChange?.('idle');
   }
+}
+
+export interface TvWebRtcLinkReport {
+  queueId: string;
+  status: WebRtcLinkStatus;
+  rttMs: number | null;
 }
 
 /**
  * Runs on the TV Player (`/tv`) in Mode B (`phone_amp`).
- * Receives the active singer's live phone mic over WebRTC and routes it through a
- * classic Filipino Videoke Vocal EQ + Anti-Clip Compressor + Slapback Echo DSP chain.
+ * Receives the active singer's live phone mic over WebRTC with ultra-low jitter buffer latency
+ * and routes it through a classic Filipino Videoke Vocal EQ + Compressor + Slapback Echo DSP chain.
  */
 export class TvWebRtcMicReceiver {
   private ctx: AudioContext | null = null;
@@ -188,6 +295,7 @@ export class TvWebRtcMicReceiver {
   private sourceNode: MediaStreamAudioSourceNode | null = null;
   private masterGain: GainNode | null = null;
   private echoWetGain: GainNode | null = null;
+  private statsTimer: number | null = null;
 
   private activeQueueId = '';
   private expectedSessionId: string | null = null;
@@ -195,10 +303,38 @@ export class TvWebRtcMicReceiver {
   private micVolume = 100;
   private micEcho = true;
   private muted = false;
+  private linkStatus: WebRtcLinkStatus = 'idle';
+  private lastRttMs: number | null = null;
   private onLiveChange?: (live: boolean) => void;
+  private onLinkReport?: (report: TvWebRtcLinkReport) => void;
 
-  constructor(onLiveChange?: (live: boolean) => void) {
+  constructor(
+    onLiveChange?: (live: boolean) => void,
+    onLinkReport?: (report: TvWebRtcLinkReport) => void
+  ) {
     this.onLiveChange = onLiveChange;
+    this.onLinkReport = onLinkReport;
+  }
+
+  private emitReport(status: WebRtcLinkStatus, rttMs: number | null, force = false): void {
+    const statusChanged = this.linkStatus !== status;
+    const rttChanged =
+      rttMs !== this.lastRttMs &&
+      (rttMs === null ||
+        this.lastRttMs === null ||
+        Math.abs(rttMs - this.lastRttMs) >= 4);
+
+    this.linkStatus = status;
+    this.lastRttMs = rttMs;
+    this.onLiveChange?.(status === 'live');
+
+    if ((force || statusChanged || rttChanged) && this.activeQueueId) {
+      this.onLinkReport?.({
+        queueId: this.activeQueueId,
+        status,
+        rttMs,
+      });
+    }
   }
 
   prepareForSong(
@@ -206,23 +342,46 @@ export class TvWebRtcMicReceiver {
     expectedSessionId: string | null,
     transport: KaraokeTransport
   ): void {
-    if (this.activeQueueId !== queueId || this.expectedSessionId !== expectedSessionId) {
-      this.closePeer();
+    const changed =
+      this.activeQueueId !== queueId || this.expectedSessionId !== expectedSessionId;
+    if (changed) {
+      this.closePeer(false);
       this.activeQueueId = queueId;
       this.expectedSessionId = expectedSessionId;
     }
 
     // Notify the singer's phone that TV is ready to accept their live WebRTC voice offer
     if (queueId && expectedSessionId) {
-      const readyMsg: WebRtcSignalMessage = {
-        queueId,
-        fromSessionId: 'tv',
-        target: 'phone',
-        toSessionId: expectedSessionId,
-        signal: { type: 'ready' },
-      };
-      transport.emit('webrtc:signal', readyMsg);
+      if (this.linkStatus === 'idle') {
+        this.emitReport('connecting', null, true);
+      }
+      if (changed || !this.pc) {
+        this.sendReadySignal(transport);
+      }
+    } else if (queueId) {
+      this.emitReport('idle', null, changed);
     }
+  }
+
+  requestResync(transport: KaraokeTransport): void {
+    if (!this.activeQueueId) return;
+    this.closePeer(false);
+    if (this.expectedSessionId) {
+      this.emitReport('reconnecting', null, true);
+      this.sendReadySignal(transport);
+    }
+  }
+
+  private sendReadySignal(transport: KaraokeTransport): void {
+    if (!this.activeQueueId) return;
+    const readyMsg: WebRtcSignalMessage = {
+      queueId: this.activeQueueId,
+      fromSessionId: 'tv',
+      target: 'phone',
+      toSessionId: this.expectedSessionId ?? undefined,
+      signal: { type: 'ready' },
+    };
+    transport.emit('webrtc:signal', readyMsg);
   }
 
   updateAudioSettings(params: {
@@ -230,10 +389,11 @@ export class TvWebRtcMicReceiver {
     micEcho: boolean;
     paused: boolean;
     tvMuted: boolean;
+    phoneMicMuted?: boolean;
   }): void {
     this.micVolume = params.micVolume;
     this.micEcho = params.micEcho;
-    this.muted = params.paused || params.tvMuted;
+    this.muted = params.paused || params.tvMuted || Boolean(params.phoneMicMuted);
 
     if (this.ctx && this.ctx.state === 'suspended') {
       void this.ctx.resume().catch(() => {});
@@ -241,11 +401,11 @@ export class TvWebRtcMicReceiver {
 
     if (this.masterGain && this.ctx) {
       const targetGain = this.muted ? 0 : Math.max(0, Math.min(1.6, this.micVolume / 100));
-      this.masterGain.gain.setTargetAtTime(targetGain, this.ctx.currentTime, 0.025);
+      this.masterGain.gain.setTargetAtTime(targetGain, this.ctx.currentTime, 0.018);
     }
     if (this.echoWetGain && this.ctx) {
       const targetEcho = this.micEcho ? 0.34 : 0;
-      this.echoWetGain.gain.setTargetAtTime(targetEcho, this.ctx.currentTime, 0.03);
+      this.echoWetGain.gain.setTargetAtTime(targetEcho, this.ctx.currentTime, 0.025);
     }
   }
 
@@ -253,7 +413,7 @@ export class TvWebRtcMicReceiver {
     if (msg.target !== 'tv' || !this.activeQueueId || msg.queueId !== this.activeQueueId) {
       return;
     }
-    // Strictly authorize ONLY the phone session that queued this song
+    // Strictly authorize ONLY the phone session that owns this song
     if (this.expectedSessionId && msg.fromSessionId !== this.expectedSessionId) {
       return;
     }
@@ -264,8 +424,10 @@ export class TvWebRtcMicReceiver {
     }
 
     if (msg.signal.type === 'offer' && msg.signal.sdp) {
-      this.closePeer();
+      this.closePeer(false);
       if (typeof RTCPeerConnection === 'undefined') return;
+
+      this.emitReport(this.linkStatus === 'live' ? 'reconnecting' : 'connecting', null);
 
       const pc = new RTCPeerConnection(RTC_CONFIG);
       this.pc = pc;
@@ -288,22 +450,43 @@ export class TvWebRtcMicReceiver {
       };
 
       pc.ontrack = (ev) => {
+        // Minimize Chromium/WebRTC NetEq jitter buffer playout latency (~12ms target)
+        const lowLatencyReceiver = ev.receiver as RTCRtpReceiver & {
+          playoutDelayHint?: number;
+          jitterBufferTarget?: number;
+        };
+        try {
+          if ('playoutDelayHint' in lowLatencyReceiver) {
+            lowLatencyReceiver.playoutDelayHint = 0.012;
+          }
+          if ('jitterBufferTarget' in lowLatencyReceiver) {
+            lowLatencyReceiver.jitterBufferTarget = 12;
+          }
+        } catch {
+          // ignore if read-only in non-Chromium engine
+        }
+
         const remoteStream = ev.streams?.[0] ?? new MediaStream([ev.track]);
         this.attachVocalDspChain(remoteStream);
       };
 
-      pc.onconnectionstatechange = () => {
+      const handleConnChange = () => {
         if (this.pc !== pc) return;
-        if (pc.connectionState === 'connected') {
-          this.onLiveChange?.(true);
-        } else if (
-          pc.connectionState === 'failed' ||
-          pc.connectionState === 'closed' ||
-          pc.connectionState === 'disconnected'
-        ) {
-          this.onLiveChange?.(false);
+        const st = pc.connectionState;
+        const ice = pc.iceConnectionState;
+        if (st === 'connected' || ice === 'connected' || ice === 'completed') {
+          this.emitReport('live', this.lastRttMs, true);
+          this.startStatsMonitor(pc);
+        } else if (st === 'disconnected' || ice === 'disconnected') {
+          this.emitReport('reconnecting', null);
+        } else if (st === 'failed' || ice === 'failed' || st === 'closed') {
+          this.stopStatsMonitor();
+          this.emitReport('idle', null);
         }
       };
+
+      pc.onconnectionstatechange = handleConnChange;
+      pc.oniceconnectionstatechange = handleConnChange;
 
       try {
         await pc.setRemoteDescription(new RTCSessionDescription(msg.signal.sdp));
@@ -347,6 +530,46 @@ export class TvWebRtcMicReceiver {
     }
   }
 
+  private startStatsMonitor(expectedPc: RTCPeerConnection): void {
+    this.stopStatsMonitor();
+    const poll = async () => {
+      if (this.pc !== expectedPc) return;
+      try {
+        const stats = await expectedPc.getStats();
+        let activeRttMs: number | null = null;
+        stats.forEach((report) => {
+          if (
+            report.type === 'candidate-pair' &&
+            (report as { state?: string; nominated?: boolean }).state === 'succeeded' &&
+            (report as { nominated?: boolean }).nominated !== false &&
+            typeof (report as { currentRoundTripTime?: number }).currentRoundTripTime === 'number'
+          ) {
+            activeRttMs = Math.max(
+              1,
+              Math.round((report as { currentRoundTripTime: number }).currentRoundTripTime * 1000)
+            );
+          }
+        });
+        if (this.pc === expectedPc && this.linkStatus === 'live') {
+          this.emitReport('live', activeRttMs);
+        }
+      } catch {
+        // ignore stats error
+      }
+    };
+    void poll();
+    this.statsTimer = window.setInterval(() => {
+      void poll();
+    }, 1800);
+  }
+
+  private stopStatsMonitor(): void {
+    if (this.statsTimer !== null) {
+      clearInterval(this.statsTimer);
+      this.statsTimer = null;
+    }
+  }
+
   private attachVocalDspChain(stream: MediaStream): void {
     // Chromium requires attaching a WebRTC MediaStream to an HTMLMediaElement (even muted) to pull RTP frames
     if (!this.hiddenAudioEl) {
@@ -363,7 +586,7 @@ export class TvWebRtcMicReceiver {
       window.AudioContext ||
       (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!this.ctx) {
-      this.ctx = new AudioCtx({ latencyHint: 'interactive' });
+      this.ctx = new AudioCtx({ latencyHint: 'interactive', sampleRate: 48000 });
     }
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume().catch(() => {});
@@ -407,16 +630,16 @@ export class TvWebRtcMicReceiver {
     comp.attack.value = 0.003;
     comp.release.value = 0.16;
 
-    // 5. Classic Filipino Videoke Vocal Echo Loop (138ms warm slapback delay)
+    // 5. Classic Filipino Videoke Vocal Echo Loop (132ms tight slapback delay)
     const delay = ctx.createDelay(0.5);
-    delay.delayTime.value = 0.138;
+    delay.delayTime.value = 0.132;
 
     const echoFilter = ctx.createBiquadFilter();
     echoFilter.type = 'lowpass';
     echoFilter.frequency.value = 2500;
 
     const feedback = ctx.createGain();
-    feedback.gain.value = 0.26;
+    feedback.gain.value = 0.25;
 
     const echoWet = ctx.createGain();
     echoWet.gain.value = this.micEcho ? 0.34 : 0;
@@ -447,7 +670,8 @@ export class TvWebRtcMicReceiver {
     this.masterGain = master;
   }
 
-  closePeer(): void {
+  closePeer(reportIdle = true): void {
+    this.stopStatsMonitor();
     if (this.sourceNode) {
       try {
         this.sourceNode.disconnect();
@@ -464,17 +688,22 @@ export class TvWebRtcMicReceiver {
         this.pc.onicecandidate = null;
         this.pc.ontrack = null;
         this.pc.onconnectionstatechange = null;
+        this.pc.oniceconnectionstatechange = null;
         this.pc.close();
       } catch {
         // ignore
       }
       this.pc = null;
     }
-    this.onLiveChange?.(false);
+    if (reportIdle) {
+      this.emitReport('idle', null);
+    } else {
+      this.onLiveChange?.(false);
+    }
   }
 
   destroy(): void {
-    this.closePeer();
+    this.closePeer(false);
     this.activeQueueId = '';
     this.expectedSessionId = null;
     if (this.ctx) {

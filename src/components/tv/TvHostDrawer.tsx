@@ -2,12 +2,15 @@ import { useEffect, useState } from 'react';
 import {
   ArrowUpToLine,
   ExternalLink,
+  Hand,
   Maximize,
   Mic,
+  MicOff,
   Music,
   Pause,
   Play,
   QrCode,
+  RefreshCw,
   RotateCcw,
   SkipForward,
   Sparkles,
@@ -55,6 +58,7 @@ export function TvHostDrawer({
     socket.emit('queue:reserve', {
       code: quickCode.trim(),
       singerName: quickSinger.trim(),
+      sessionId: 'tv_host_drawer',
       priority,
     });
     setQuickCode('');
@@ -263,6 +267,43 @@ export function TvHostDrawer({
                   </button>
                 </div>
               )}
+
+              {(state.micMode === 'phone_score' || state.micMode === 'phone_amp') &&
+                state.currentItem && (
+                  <div className="grid grid-cols-3 gap-1.5 pt-1.5 border-t border-slate-800 text-[10px] font-osd font-bold">
+                    <button
+                      onClick={() => socket.emit('host:toggle-phone-mute')}
+                      disabled={!state.micLive?.micConnected && !state.phoneMicMuted}
+                      className={`py-1.5 px-1.5 rounded-lg border flex items-center justify-center gap-1 disabled:opacity-40 ${
+                        state.phoneMicMuted || state.micLive?.muted
+                          ? 'bg-lime-400 border-lime-300 text-slate-950'
+                          : 'bg-slate-950 border-slate-800 text-rose-200 hover:border-rose-400/50'
+                      }`}
+                    >
+                      {state.phoneMicMuted || state.micLive?.muted ? (
+                        <>
+                          <Mic className="w-3 h-3" /> Unmute
+                        </>
+                      ) : (
+                        <>
+                          <MicOff className="w-3 h-3" /> Mute
+                        </>
+                      )}
+                    </button>
+                    <button
+                      onClick={() => socket.emit('host:resync-mic')}
+                      className="py-1.5 px-1.5 rounded-lg border bg-slate-950 border-slate-800 hover:border-cyan-400/50 text-cyan-200 flex items-center justify-center gap-1"
+                    >
+                      <RefreshCw className="w-3 h-3" /> Re-Sync
+                    </button>
+                    <button
+                      onClick={() => socket.emit('host:open-mic-claim')}
+                      className="py-1.5 px-1.5 rounded-lg border bg-slate-950 border-slate-800 hover:border-amber-400/50 text-amber-200 flex items-center justify-center gap-1"
+                    >
+                      <Hand className="w-3 h-3" /> Handover
+                    </button>
+                  </div>
+                )}
 
               {state.micMode === 'tv_mic' && micDevices.length > 0 && (
                 <div className="pt-1.5 border-t border-slate-800 space-y-1">

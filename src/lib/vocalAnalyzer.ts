@@ -106,9 +106,11 @@ export class RealtimeVocalAnalyzer {
 
   private activeQueueId = '';
   private paused = false;
+  private muted = false;
   private micConnected = false;
   private hasPermission = false;
   private sourceKind: 'tv' | 'phone' = 'tv';
+  private sessionId: string | undefined = undefined;
   private permissionError: string | null = null;
   private selectedDeviceId: string = localStorage.getItem(MIC_DEVICE_STORAGE_KEY) ?? '';
 
@@ -243,9 +245,11 @@ export class RealtimeVocalAnalyzer {
   async startForSong(
     queueId: string,
     isPaused: boolean,
-    source: 'tv' | 'phone' = 'tv'
+    source: 'tv' | 'phone' = 'tv',
+    sessionId?: string
   ): Promise<boolean> {
     this.sourceKind = source;
+    this.sessionId = sessionId;
     if (this.activeQueueId !== queueId) {
       this.resetSongAccumulators(queueId);
     }
@@ -254,6 +258,7 @@ export class RealtimeVocalAnalyzer {
     const ok = await this.ensureStream();
     if (ok) {
       this.hasPermission = true;
+      this.applyTrackMuteState();
       if (this.pollTimer === null) {
         this.lastTickAt = performance.now();
         this.pollTimer = window.setInterval(() => this.processFrame(), POLL_INTERVAL_MS);
@@ -270,6 +275,35 @@ export class RealtimeVocalAnalyzer {
       this.currentPhraseSec = 0;
       this.recentMidiWindow = [];
       this.emitSnapshot();
+    }
+  }
+
+  setMuted(isMuted: boolean): void {
+    if (this.muted !== isMuted) {
+      this.muted = isMuted;
+      this.applyTrackMuteState();
+      this.lastTickAt = performance.now();
+      this.currentPhraseSec = 0;
+      this.recentMidiWindow = [];
+      if (isMuted) {
+        this.liveLevel = 0;
+        this.livePitchHz = null;
+        this.liveNote = null;
+        this.liveClarity = 0;
+        this.liveInTune = false;
+      }
+      this.emitSnapshot();
+    }
+  }
+
+  isMuted(): boolean {
+    return this.muted;
+  }
+
+  private applyTrackMuteState(): void {
+    if (!this.stream) return;
+    for (const track of this.stream.getAudioTracks()) {
+      track.enabled = !this.muted;
     }
   }
 
@@ -322,17 +356,19 @@ export class RealtimeVocalAnalyzer {
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!this.ctx) {
-        this.ctx = new AudioCtx();
+        this.ctx = new AudioCtx({ latencyHint: 'interactive', sampleRate: 48000 });
       }
       if (this.ctx.state === 'suspended') {
         await this.ctx.resume().catch(() => {});
       }
 
-      const audioConstraints: MediaTrackConstraints = {
+      const audioConstraints: MediaTrackConstraints & { latency?: number } = {
         echoCancellation: true,
         noiseSuppression: true,
         autoGainControl: true,
         channelCount: 1,
+        sampleRate: { ideal: 48000 },
+        latency: 0.01,
       };
       if (this.selectedDeviceId) {
         audioConstraints.deviceId = { ideal: this.selectedDeviceId };
@@ -391,6 +427,20 @@ export class RealtimeVocalAnalyzer {
     const now = performance.now();
     const dt = Math.min(0.25, Math.max(0.01, (now - this.lastTickAt) / 1000));
     this.lastTickAt = now;
+
+    if (this.muted) {
+      this.liveLevel = 0;
+      this.livePitchHz = null;
+      this.liveNote = null;
+      this.liveClarity = 0;
+      this.liveInTune = false;
+      this.currentPhraseSec = 0;
+      if (!this.paused) {
+        this.elapsedSec += dt;
+      }
+      this.emitSnapshot();
+      return;
+    }
 
     this.analyser.getFloatTimeDomainData(this.frameBuffer);
     const sampleRate = this.ctx.sampleRate;
@@ -576,12 +626,14 @@ export class RealtimeVocalAnalyzer {
     return {
       queueId: this.activeQueueId,
       micConnected: this.micConnected,
+      muted: this.muted,
+      sessionId: this.sessionId,
       source: this.sourceKind,
-      level: this.liveLevel,
-      pitchHz: this.livePitchHz,
-      note: this.liveNote,
-      clarity: this.liveClarity,
-      inTune: this.liveInTune,
+      level: this.muted ? 0 : this.liveLevel,
+      pitchHz: this.muted ? null : this.livePitchHz,
+      note: this.muted ? null : this.liveNote,
+      clarity: this.muted ? 0 : this.liveClarity,
+      inTune: this.muted ? false : this.liveInTune,
       voicedSec: Number(this.voicedSec.toFixed(2)),
       elapsedSec: Number(this.elapsedSec.toFixed(2)),
       pitchAccuracy,
@@ -644,6 +696,7 @@ export class RealtimeVocalAnalyzer {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
+    this.muted = false;
     this.stopStreamOnly();
     this.liveLevel = 0;
     this.livePitchHz = null;

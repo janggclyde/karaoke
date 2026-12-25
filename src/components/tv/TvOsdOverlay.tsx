@@ -81,14 +81,18 @@ export function TvOsdOverlay({
                   <>
                     <span
                       className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border transition-colors ${
-                        liveMic.inTune
-                          ? 'bg-lime-500/25 border-lime-400/80 text-lime-200 shadow-[0_0_12px_rgba(163,230,53,0.35)]'
-                          : liveMic.note
-                            ? 'bg-cyan-500/20 border-cyan-400/70 text-cyan-200'
-                            : 'bg-slate-900/80 border-white/15 text-slate-300'
+                        liveMic.muted || state.phoneMicMuted
+                          ? 'bg-rose-950/85 border-rose-400/75 text-rose-200'
+                          : liveMic.inTune
+                            ? 'bg-lime-500/25 border-lime-400/80 text-lime-200 shadow-[0_0_12px_rgba(163,230,53,0.35)]'
+                            : liveMic.note
+                              ? 'bg-cyan-500/20 border-cyan-400/70 text-cyan-200'
+                              : 'bg-slate-900/80 border-white/15 text-slate-300'
                       }`}
                     >
-                      {liveMic.source === 'phone' ? (
+                      {liveMic.muted || state.phoneMicMuted ? (
+                        <MicOff className="w-3.5 h-3.5 text-rose-300" />
+                      ) : liveMic.source === 'phone' ? (
                         wirelessSpeakerLive ? (
                           <Radio className="w-3.5 h-3.5 text-lime-300 animate-pulse" />
                         ) : (
@@ -98,25 +102,31 @@ export function TvOsdOverlay({
                         <Mic className="w-3.5 h-3.5 text-lime-300" />
                       )}
                       <span>
-                        {liveMic.source === 'phone'
-                          ? wirelessSpeakerLive
-                            ? 'PHONE LIVE MIC'
-                            : 'PHONE MIC'
-                          : 'TV MIC'}
+                        {liveMic.muted || state.phoneMicMuted
+                          ? 'PHONE MIC MUTED'
+                          : liveMic.source === 'phone'
+                            ? wirelessSpeakerLive
+                              ? state.webrtcLink?.rttMs
+                                ? `PHONE LIVE MIC • ${state.webrtcLink.rttMs}ms`
+                                : 'PHONE LIVE MIC'
+                              : 'PHONE MIC'
+                            : 'TV MIC'}
                       </span>
-                      <span className="w-16 h-2 rounded-full bg-slate-800/90 overflow-hidden inline-flex">
-                        <span
-                          style={{ width: `${Math.max(4, liveMic.level)}%` }}
-                          className={`h-full rounded-full transition-all duration-75 ${
-                            liveMic.inTune
-                              ? 'bg-gradient-to-r from-lime-400 to-emerald-300'
-                              : 'bg-gradient-to-r from-cyan-400 to-yellow-300'
-                          }`}
-                        />
-                      </span>
+                      {!(liveMic.muted || state.phoneMicMuted) && (
+                        <span className="w-16 h-2 rounded-full bg-slate-800/90 overflow-hidden inline-flex">
+                          <span
+                            style={{ width: `${Math.max(4, liveMic.level)}%` }}
+                            className={`h-full rounded-full transition-all duration-75 ${
+                              liveMic.inTune
+                                ? 'bg-gradient-to-r from-lime-400 to-emerald-300'
+                                : 'bg-gradient-to-r from-cyan-400 to-yellow-300'
+                            }`}
+                          />
+                        </span>
+                      )}
                     </span>
 
-                    {liveMic.note ? (
+                    {!(liveMic.muted || state.phoneMicMuted) && liveMic.note ? (
                       <span className="px-2 py-0.5 rounded-full bg-blue-950/85 border border-yellow-400/60 text-yellow-300 font-lcd">
                         ♪ {liveMic.note}
                         {liveMic.inTune ? ' ★' : ''}
@@ -136,7 +146,9 @@ export function TvOsdOverlay({
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-900/80 border border-amber-400/50 text-amber-200/90">
                     <MicOff className="w-3.5 h-3.5 text-amber-300" />
                     {state.micMode === 'phone_score' || state.micMode === 'phone_amp'
-                      ? 'WAITING FOR SINGER PHONE MIC — CLASSIC FALLBACK READY'
+                      ? !state.currentItem?.reservedBySessionId || state.micClaimOpen
+                        ? 'OPEN PHONE MIC — TAP "USE MY PHONE MIC" ON ANY PHONE'
+                        : 'WAITING FOR SINGER PHONE MIC — CLASSIC FALLBACK READY'
                       : 'NO TV MIC DETECTED — CLASSIC SCORE FALLBACK'}
                   </span>
                 )}

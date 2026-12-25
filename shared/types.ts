@@ -46,6 +46,8 @@ export type ScoreTier = 'superstar' | 'great' | 'good' | 'try_again';
 export interface VocalTelemetry {
   queueId: string;
   micConnected: boolean;
+  muted?: boolean;
+  sessionId?: string;
   source?: 'tv' | 'phone';
   level: number; // 0-100 instantaneous vocal input meter
   pitchHz: number | null; // Fundamental vocal frequency (75..1100 Hz) when voiced
@@ -58,6 +60,15 @@ export interface VocalTelemetry {
   sustainAndFlow: number; // 0-100 sustained phrase control & smoothness
   voiceProjection: number; // 0-100 vocal SNR above noise floor & song participation
   detectedKey: string | null; // Estimated singer scale e.g. "C Major", "A Minor"
+  updatedAt: number;
+}
+
+export type WebRtcLinkStatus = 'idle' | 'connecting' | 'live' | 'reconnecting';
+
+export interface WebRtcLinkState {
+  queueId: string;
+  status: WebRtcLinkStatus;
+  rttMs: number | null;
   updatedAt: number;
 }
 
@@ -151,6 +162,11 @@ export interface KaraokeState {
   micMode: MicMode;
   micVolume: number; // 0-150 live phone wireless mic volume on TV (Mode B)
   micEcho: boolean; // Classic videoke vocal echo effect on TV (Mode B)
+  phoneMicMuted: boolean; // Bi-directionally synced mute between Host and Singer Phone
+  micClaimOpen: boolean; // True when current song mic can be claimed/taken over by any phone
+  micResyncSeq: number; // Incremented by Host to force phone mic + WebRTC re-handshake
+  webrtcLink: WebRtcLinkState | null; // Live TV WebRTC wireless speaker connection & latency
+  armedMicSessions: string[]; // Session IDs of phones with microphone permission armed
   micLive: VocalTelemetry | null;
   selectedHostIp: string;
   availableIps: NetworkInterfaceInfo[];

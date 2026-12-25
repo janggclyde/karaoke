@@ -13,6 +13,7 @@ import type {
   TvToast,
   VocalTelemetry,
   VoiceClip,
+  WebRtcLinkStatus,
   WebRtcSignalMessage,
 } from '../../shared/types';
 import {
@@ -27,8 +28,14 @@ import {
 const DIGIT_LOCK_MS = 5000;
 const INTRO_DURATION_MS = 3200;
 const SCORE_DURATION_MS = 8400;
+const MIC_STALE_TIMEOUT_MS = 3400;
 const HOF_KEY = 'videoke_cloud_hof_v1';
 const ROOM_STORAGE_KEY = 'videoke_cloud_room_code';
+
+function isHostSessionId(sessionId?: string | null): boolean {
+  if (!sessionId) return true;
+  return sessionId.startsWith('host_') || sessionId.startsWith('tv_host_');
+}
 
 export const SUPABASE_URL = (import.meta.env.SUPABASE_URL ?? '').trim();
 export const SUPABASE_ANON_KEY = (import.meta.env.SUPABASE_ANON_KEY ?? '').trim();
@@ -138,6 +145,9 @@ export class CloudTvEngine {
   private introTimer: number | null = null;
   private scoreTimer: number | null = null;
   private digitClearTimer: number | null = null;
+  private micWatchdogTimer: number | null = null;
+  private armedSessions = new Set<string>();
+  private bestSongTelemetry: VocalTelemetry | null = null;
   private failedYoutubeIds = new Map<number, Set<string>>();
   private healingSongIds = new Set<number>();
   private destroyed = false;
@@ -171,6 +181,11 @@ export class CloudTvEngine {
       micMode: initialMicMode,
       micVolume: Number(localStorage.getItem('videoke_mic_vol') ?? 100),
       micEcho: (localStorage.getItem('videoke_mic_echo') ?? 'true') === 'true',
+      phoneMicMuted: false,
+      micClaimOpen: false,
+      micResyncSeq: 0,
+      webrtcLink: null,
+      armedMicSessions: [],
       micLive: null,
       selectedHostIp: roomCode,
       availableIps: [],
@@ -184,7 +199,28 @@ export class CloudTvEngine {
       songStartedAt: null,
     };
 
+    this.micWatchdogTimer = window.setInterval(() => this.checkStaleMicTelemetry(), 1500);
     void this.init();
+  }
+
+  private checkStaleMicTelemetry(): void {
+    if (this.destroyed) return;
+    const live = this.state.micLive;
+    if (!live || !live.micConnected || !this.state.currentItem) return;
+    if (this.state.phase === 'idle' || this.state.phase === 'scoring') return;
+    if (Date.now() - live.updatedAt > MIC_STALE_TIMEOUT_MS) {
+      this.state.micLive = {
+        ...live,
+        micConnected: false,
+        level: 0,
+        pitchHz: null,
+        note: null,
+        clarity: 0,
+        inTune: false,
+        updatedAt: Date.now(),
+      };
+      this.broadcastState();
+    }
   }
 
   private async init(): Promise<void> {
@@ -217,6 +253,10 @@ export class CloudTvEngine {
         'client:sync',
         'keypad:press',
         'queue:reserve',
+        'mic:arm-status',
+        'mic:set-muted',
+        'mic:claim',
+        'tv:webrtc-status',
         'tv:mic-telemetry',
         'host:toggle-pause',
         'host:skip',
@@ -233,6 +273,9 @@ export class CloudTvEngine {
         'host:set-mic-mode',
         'host:set-mic-volume',
         'host:toggle-mic-echo',
+        'host:toggle-phone-mute',
+        'host:resync-mic',
+        'host:open-mic-claim',
         'webrtc:signal',
         'host:sfx',
         'host:reset-hof',
@@ -270,6 +313,7 @@ export class CloudTvEngine {
     this.destroyed = true;
     this.clearTimers();
     if (this.digitClearTimer) clearTimeout(this.digitClearTimer);
+    if (this.micWatchdogTimer) clearInterval(this.micWatchdogTimer);
     if (this.localBc) this.localBc.close();
     if (this.channel) {
       const sb = getSupabaseClient();
@@ -378,6 +422,41 @@ export class CloudTvEngine {
         }
         break;
       }
+      case 'mic:arm-status': {
+        if (typeof p.sessionId === 'string') {
+          this.setSessionMicArmed(p.sessionId, Boolean(p.armed));
+        }
+        break;
+      }
+      case 'mic:set-muted': {
+        this.setPhoneMicMuted(
+          Boolean(p.muted),
+          typeof p.sessionId === 'string' ? p.sessionId : undefined
+        );
+        break;
+      }
+      case 'mic:claim': {
+        const res = this.claimSongMic({
+          queueId: String(p.queueId ?? ''),
+          sessionId: String(p.sessionId ?? ''),
+          singerName: typeof p.singerName === 'string' ? p.singerName : '',
+        });
+        if (localAck) localAck(res);
+        if (typeof p.reqId === 'string') {
+          this.sendWire('ack:response', { reqId: p.reqId, response: res });
+        }
+        break;
+      }
+      case 'tv:webrtc-status': {
+        if (typeof p.queueId === 'string' && typeof p.status === 'string') {
+          this.updateWebRtcStatus({
+            queueId: p.queueId,
+            status: p.status as WebRtcLinkStatus,
+            rttMs: typeof p.rttMs === 'number' ? p.rttMs : null,
+          });
+        }
+        break;
+      }
       case 'tv:mic-telemetry': {
         if (p && typeof p.queueId === 'string') {
           this.updateMicTelemetry(p as unknown as VocalTelemetry);
@@ -471,6 +550,15 @@ export class CloudTvEngine {
         this.state.micEcho = !this.state.micEcho;
         localStorage.setItem('videoke_mic_echo', String(this.state.micEcho));
         this.broadcastState();
+        break;
+      case 'host:toggle-phone-mute':
+        this.setPhoneMicMuted(!this.state.phoneMicMuted);
+        break;
+      case 'host:resync-mic':
+        this.resyncMic();
+        break;
+      case 'host:open-mic-claim':
+        this.openMicClaim();
         break;
       case 'webrtc:signal': {
         const msg = payload as WebRtcSignalMessage;
@@ -675,13 +763,14 @@ export class CloudTvEngine {
     }
 
     const singerName = (params.singerName ?? '').trim().slice(0, 28);
+    const ownerSessionId = isHostSessionId(params.sessionId) ? null : (params.sessionId ?? null);
     const queueItem: QueueItem = {
       queueId: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
       song,
       singerName,
       reservedAt: Date.now(),
       priority: Boolean(params.priority),
-      reservedBySessionId: params.sessionId ?? null,
+      reservedBySessionId: ownerSessionId,
     };
 
     if (params.priority) this.state.queue.unshift(queueItem);
@@ -707,9 +796,13 @@ export class CloudTvEngine {
   private startNextSong(): void {
     this.clearTimers();
     this.state.micLive = null;
+    this.bestSongTelemetry = null;
+    this.state.phoneMicMuted = false;
+    this.state.webrtcLink = null;
     const next = this.state.queue.shift() ?? null;
     if (!next) {
       this.state.currentItem = null;
+      this.state.micClaimOpen = false;
       this.state.phase = 'idle';
       this.state.songStartedAt = null;
       this.broadcastState();
@@ -719,6 +812,7 @@ export class CloudTvEngine {
     const fresh = this.findSongByCode(next.song.code) ?? next.song;
     next.song = fresh;
     this.state.currentItem = next;
+    this.state.micClaimOpen = !next.reservedBySessionId;
     this.state.lastScore = null;
     this.state.phase = 'intro';
     this.state.songStartedAt = Date.now();
@@ -733,12 +827,183 @@ export class CloudTvEngine {
     }, INTRO_DURATION_MS);
   }
 
+  private setSessionMicArmed(sessionId: string, armed: boolean): void {
+    if (!sessionId || isHostSessionId(sessionId)) return;
+    const had = this.armedSessions.has(sessionId);
+    if (armed) {
+      if (this.armedSessions.size >= 50 && !had) {
+        const oldest = this.armedSessions.values().next().value;
+        if (oldest) this.armedSessions.delete(oldest);
+      }
+      this.armedSessions.add(sessionId);
+    } else {
+      this.armedSessions.delete(sessionId);
+    }
+    if (had !== armed) {
+      this.state.armedMicSessions = [...this.armedSessions];
+      this.broadcastState();
+    }
+  }
+
+  private setPhoneMicMuted(muted: boolean, sessionId?: string): void {
+    const cur = this.state.currentItem;
+    if (!cur) return;
+    if (
+      sessionId &&
+      !isHostSessionId(sessionId) &&
+      cur.reservedBySessionId &&
+      cur.reservedBySessionId !== sessionId
+    ) {
+      return;
+    }
+    this.state.phoneMicMuted = Boolean(muted);
+    if (this.state.micLive && this.state.micLive.queueId === cur.queueId) {
+      this.state.micLive = {
+        ...this.state.micLive,
+        muted: this.state.phoneMicMuted,
+        level: this.state.phoneMicMuted ? 0 : this.state.micLive.level,
+        pitchHz: this.state.phoneMicMuted ? null : this.state.micLive.pitchHz,
+        note: this.state.phoneMicMuted ? null : this.state.micLive.note,
+        inTune: this.state.phoneMicMuted ? false : this.state.micLive.inTune,
+        updatedAt: Date.now(),
+      };
+    }
+    this.broadcastState();
+  }
+
+  private resyncMic(): void {
+    if (!this.state.currentItem) return;
+    this.state.phoneMicMuted = false;
+    this.state.micResyncSeq++;
+    if (this.state.micMode === 'phone_amp' && this.state.webrtcLink) {
+      this.state.webrtcLink = {
+        ...this.state.webrtcLink,
+        status: 'reconnecting',
+        updatedAt: Date.now(),
+      };
+    }
+    this.broadcastState();
+  }
+
+  private openMicClaim(): void {
+    if (!this.state.currentItem) return;
+    this.state.currentItem = {
+      ...this.state.currentItem,
+      reservedBySessionId: null,
+    };
+    this.state.micClaimOpen = true;
+    this.state.phoneMicMuted = false;
+    this.state.micLive = null;
+    this.state.webrtcLink = null;
+    this.state.micResyncSeq++;
+    this.emitToast({
+      type: 'info',
+      code: this.state.currentItem.song.code,
+      title: 'PHONE MIC HANDOVER READY',
+      subtitle: 'Tap "Use My Phone Mic" on any phone to sing!',
+    });
+    this.broadcastState();
+  }
+
+  private claimSongMic(params: {
+    queueId: string;
+    sessionId: string;
+    singerName?: string;
+  }): { ok: boolean; message: string } {
+    const cleanSid = params.sessionId?.trim();
+    if (!cleanSid || isHostSessionId(cleanSid)) {
+      return { ok: false, message: 'Invalid phone session' };
+    }
+    const cleanName = (params.singerName ?? '').trim().slice(0, 28);
+
+    if (this.state.currentItem && this.state.currentItem.queueId === params.queueId) {
+      const cur = this.state.currentItem;
+      const anotherPhoneLive =
+        cur.reservedBySessionId &&
+        cur.reservedBySessionId !== cleanSid &&
+        !this.state.micClaimOpen &&
+        this.state.micLive?.queueId === cur.queueId &&
+        this.state.micLive?.source === 'phone' &&
+        this.state.micLive?.micConnected;
+
+      if (anotherPhoneLive) {
+        return { ok: false, message: 'Another singer phone mic is already active on this song' };
+      }
+
+      this.state.currentItem = {
+        ...cur,
+        reservedBySessionId: cleanSid,
+        singerName: cur.singerName || cleanName,
+      };
+      this.state.micClaimOpen = false;
+      this.state.phoneMicMuted = false;
+      this.state.micLive = null;
+      this.state.webrtcLink = null;
+      this.state.micResyncSeq++;
+      this.armedSessions.add(cleanSid);
+      this.state.armedMicSessions = [...this.armedSessions];
+
+      this.emitToast({
+        type: 'reserved',
+        code: cur.song.code,
+        title: 'PHONE MIC LINKED!',
+        subtitle: `${this.state.currentItem.singerName || 'Singer'} connected to #${cur.song.code}`,
+      });
+      this.broadcastState();
+      return { ok: true, message: 'Phone mic linked to current song!' };
+    }
+
+    const qIdx = this.state.queue.findIndex((q) => q.queueId === params.queueId);
+    if (qIdx !== -1) {
+      const item = this.state.queue[qIdx];
+      if (item.reservedBySessionId && item.reservedBySessionId !== cleanSid) {
+        return { ok: false, message: 'This queued song is already linked to another phone' };
+      }
+      const updatedQueue = [...this.state.queue];
+      updatedQueue[qIdx] = {
+        ...item,
+        reservedBySessionId: cleanSid,
+        singerName: item.singerName || cleanName,
+      };
+      this.state.queue = updatedQueue;
+      this.armedSessions.add(cleanSid);
+      this.state.armedMicSessions = [...this.armedSessions];
+      this.broadcastState();
+      return { ok: true, message: `Phone mic linked for #${item.song.code}!` };
+    }
+
+    return { ok: false, message: 'Song is no longer active' };
+  }
+
+  private updateWebRtcStatus(payload: {
+    queueId: string;
+    status: WebRtcLinkStatus;
+    rttMs: number | null;
+  }): void {
+    if (!this.state.currentItem || this.state.currentItem.queueId !== payload.queueId) {
+      return;
+    }
+    this.state.webrtcLink = {
+      queueId: payload.queueId,
+      status: payload.status,
+      rttMs: payload.rttMs,
+      updatedAt: Date.now(),
+    };
+    this.broadcastState();
+  }
+
   private setMicMode(mode: MicMode): void {
     const valid: MicMode[] = ['off', 'tv_mic', 'phone_score', 'phone_amp'];
     if (!valid.includes(mode)) return;
     this.state.micMode = mode;
     this.state.micScoringEnabled = mode !== 'off';
-    this.state.micLive = null;
+    this.state.phoneMicMuted = false;
+    if (mode !== 'phone_amp') {
+      this.state.webrtcLink = null;
+    }
+    if (mode === 'off' || mode === 'tv_mic') {
+      this.state.micLive = null;
+    }
     localStorage.setItem('videoke_mic_mode', mode);
     localStorage.setItem('videoke_mic_score', String(this.state.micScoringEnabled));
     this.broadcastState();
@@ -752,17 +1017,50 @@ export class CloudTvEngine {
     if (this.state.phase === 'scoring' || this.state.phase === 'idle') return;
 
     if (this.state.micMode === 'tv_mic' && telemetry.source === 'phone') return;
-    if (
-      (this.state.micMode === 'phone_score' || this.state.micMode === 'phone_amp') &&
-      this.state.micLive?.queueId === this.state.currentItem.queueId &&
-      this.state.micLive?.source === 'phone' &&
-      this.state.micLive?.micConnected &&
-      telemetry.source === 'tv'
-    ) {
-      return;
+    if (this.state.micMode === 'phone_score' || this.state.micMode === 'phone_amp') {
+      if (telemetry.source === 'phone' && telemetry.sessionId) {
+        if (!this.state.currentItem.reservedBySessionId) {
+          this.state.currentItem = {
+            ...this.state.currentItem,
+            reservedBySessionId: telemetry.sessionId,
+          };
+          this.state.micClaimOpen = false;
+        } else if (this.state.currentItem.reservedBySessionId !== telemetry.sessionId) {
+          return;
+        }
+      }
+      if (
+        this.state.micLive?.queueId === this.state.currentItem.queueId &&
+        this.state.micLive?.source === 'phone' &&
+        this.state.micLive?.micConnected &&
+        telemetry.source === 'tv'
+      ) {
+        return;
+      }
     }
 
-    this.state.micLive = telemetry;
+    const effectiveMuted = Boolean(this.state.phoneMicMuted || telemetry.muted);
+    const normalized: VocalTelemetry = {
+      ...telemetry,
+      muted: effectiveMuted,
+      level: effectiveMuted || !telemetry.micConnected ? 0 : telemetry.level,
+      pitchHz: effectiveMuted || !telemetry.micConnected ? null : telemetry.pitchHz,
+      note: effectiveMuted || !telemetry.micConnected ? null : telemetry.note,
+      inTune: effectiveMuted || !telemetry.micConnected ? false : telemetry.inTune,
+      updatedAt: Date.now(),
+    };
+
+    if (
+      normalized.micConnected &&
+      normalized.elapsedSec >= 1 &&
+      (!this.bestSongTelemetry ||
+        this.bestSongTelemetry.queueId !== normalized.queueId ||
+        normalized.voicedSec >= this.bestSongTelemetry.voicedSec)
+    ) {
+      this.bestSongTelemetry = { ...normalized, micConnected: true };
+    }
+
+    this.state.micLive = normalized;
     this.broadcastState();
   }
 
@@ -776,12 +1074,17 @@ export class CloudTvEngine {
     this.clearTimers();
 
     const finished = this.state.currentItem;
-    const candidateTelemetry =
-      options?.micTelemetry?.queueId === finished.queueId
+    const directOpt =
+      options?.micTelemetry?.queueId === finished.queueId && options.micTelemetry.micConnected
         ? options.micTelemetry
-        : this.state.micLive?.queueId === finished.queueId
-          ? this.state.micLive
-          : null;
+        : null;
+    const liveCandidate =
+      this.state.micLive?.queueId === finished.queueId && this.state.micLive.micConnected
+        ? this.state.micLive
+        : null;
+    const savedBest =
+      this.bestSongTelemetry?.queueId === finished.queueId ? this.bestSongTelemetry : null;
+    const candidateTelemetry = directOpt ?? liveCandidate ?? savedBest;
 
     const { score, tier, remark, voiceClip, breakdown } = computeSynchronizedScore({
       micScoringEnabled: this.state.micScoringEnabled,
@@ -816,6 +1119,9 @@ export class CloudTvEngine {
     saveHof(nextHof);
 
     this.state.micLive = null;
+    this.bestSongTelemetry = null;
+    this.state.phoneMicMuted = false;
+    this.state.webrtcLink = null;
     this.state.lastScore = scoreResult;
     this.state.hallOfFame = nextHof;
     this.state.phase = 'scoring';
@@ -878,6 +1184,8 @@ export class CloudTvEngine {
     if (!this.state.currentItem) return;
     if (this.state.phase === 'paused') this.state.phase = 'playing';
     this.state.micLive = null;
+    this.bestSongTelemetry = null;
+    this.state.phoneMicMuted = false;
     this.state.lastPlaybackCommand = 'replay';
     this.state.playbackCommandSeq++;
     this.state.songStartedAt = Date.now();

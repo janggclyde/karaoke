@@ -13,6 +13,7 @@ import type {
   TvToast,
   VocalTelemetry,
   VoiceClip,
+  WebRtcLinkStatus,
 } from '../shared/types.js';
 import {
   addHallOfFameEntry,
@@ -32,6 +33,12 @@ import { findReplacementYouTubeId } from './youtube.js';
 const DIGIT_LOCK_MS = 5000;
 const INTRO_DURATION_MS = 3200;
 const SCORE_DURATION_MS = 8400;
+const MIC_STALE_TIMEOUT_MS = 3400;
+
+function isHostSessionId(sessionId?: string | null): boolean {
+  if (!sessionId) return true;
+  return sessionId.startsWith('host_') || sessionId.startsWith('tv_host_');
+}
 
 export function detectNetworkInterfaces(): NetworkInterfaceInfo[] {
   const nets = os.networkInterfaces();
@@ -74,6 +81,9 @@ export class KaraokeEngine {
   private introTimer: NodeJS.Timeout | null = null;
   private scoreTimer: NodeJS.Timeout | null = null;
   private digitClearTimer: NodeJS.Timeout | null = null;
+  private micWatchdogTimer: NodeJS.Timeout | null = null;
+  private armedSessions = new Set<string>();
+  private bestSongTelemetry: VocalTelemetry | null = null;
   private failedYoutubeIds = new Map<number, Set<string>>();
   private healingSongIds = new Set<number>();
 
@@ -114,6 +124,11 @@ export class KaraokeEngine {
       micMode: initialMicMode,
       micVolume: Number(getSetting('micVolume') ?? 100),
       micEcho: (getSetting('micEcho') ?? 'true') === 'true',
+      phoneMicMuted: false,
+      micClaimOpen: false,
+      micResyncSeq: 0,
+      webrtcLink: null,
+      armedMicSessions: [],
       micLive: null,
       selectedHostIp,
       availableIps,
@@ -127,6 +142,28 @@ export class KaraokeEngine {
       lastPlaybackCommand: null,
       songStartedAt: null,
     };
+
+    this.micWatchdogTimer = setInterval(() => this.checkStaleMicTelemetry(), 1500);
+    this.micWatchdogTimer.unref?.();
+  }
+
+  private checkStaleMicTelemetry(): void {
+    const live = this.state.micLive;
+    if (!live || !live.micConnected || !this.state.currentItem) return;
+    if (this.state.phase === 'idle' || this.state.phase === 'scoring') return;
+    if (Date.now() - live.updatedAt > MIC_STALE_TIMEOUT_MS) {
+      this.state.micLive = {
+        ...live,
+        micConnected: false,
+        level: 0,
+        pitchHz: null,
+        note: null,
+        clarity: 0,
+        inTune: false,
+        updatedAt: Date.now(),
+      };
+      this.broadcastState();
+    }
   }
 
   getState(): KaraokeState {
@@ -314,13 +351,14 @@ export class KaraokeEngine {
     }
 
     const singerName = (params.singerName ?? '').trim().slice(0, 28);
+    const ownerSessionId = isHostSessionId(params.sessionId) ? null : (params.sessionId ?? null);
     const queueItem: QueueItem = {
       queueId: crypto.randomUUID(),
       song,
       singerName,
       reservedAt: Date.now(),
       priority: Boolean(params.priority),
-      reservedBySessionId: params.sessionId ?? null,
+      reservedBySessionId: ownerSessionId,
     };
 
     if (params.priority) {
@@ -354,10 +392,14 @@ export class KaraokeEngine {
   startNextSong(): void {
     this.clearTimers();
     this.state.micLive = null;
+    this.bestSongTelemetry = null;
+    this.state.phoneMicMuted = false;
+    this.state.webrtcLink = null;
 
     const next = this.state.queue.shift() ?? null;
     if (!next) {
       this.state.currentItem = null;
+      this.state.micClaimOpen = false;
       this.state.phase = 'idle';
       this.state.songStartedAt = null;
       this.broadcastState();
@@ -369,6 +411,7 @@ export class KaraokeEngine {
     next.song = freshSong;
 
     this.state.currentItem = next;
+    this.state.micClaimOpen = !next.reservedBySessionId;
     this.state.lastScore = null;
     this.state.phase = 'intro';
     this.state.songStartedAt = Date.now();
@@ -384,6 +427,177 @@ export class KaraokeEngine {
     }, INTRO_DURATION_MS);
   }
 
+  setSessionMicArmed(sessionId: string, armed: boolean): void {
+    if (!sessionId || isHostSessionId(sessionId)) return;
+    const had = this.armedSessions.has(sessionId);
+    if (armed) {
+      if (this.armedSessions.size >= 50 && !had) {
+        const oldest = this.armedSessions.values().next().value;
+        if (oldest) this.armedSessions.delete(oldest);
+      }
+      this.armedSessions.add(sessionId);
+    } else {
+      this.armedSessions.delete(sessionId);
+    }
+    if (had !== armed) {
+      this.state.armedMicSessions = [...this.armedSessions];
+      this.broadcastState();
+    }
+  }
+
+  setPhoneMicMuted(muted: boolean, sessionId?: string): void {
+    const cur = this.state.currentItem;
+    if (!cur) return;
+    if (
+      sessionId &&
+      !isHostSessionId(sessionId) &&
+      cur.reservedBySessionId &&
+      cur.reservedBySessionId !== sessionId
+    ) {
+      return;
+    }
+    this.state.phoneMicMuted = Boolean(muted);
+    if (this.state.micLive && this.state.micLive.queueId === cur.queueId) {
+      this.state.micLive = {
+        ...this.state.micLive,
+        muted: this.state.phoneMicMuted,
+        level: this.state.phoneMicMuted ? 0 : this.state.micLive.level,
+        pitchHz: this.state.phoneMicMuted ? null : this.state.micLive.pitchHz,
+        note: this.state.phoneMicMuted ? null : this.state.micLive.note,
+        inTune: this.state.phoneMicMuted ? false : this.state.micLive.inTune,
+        updatedAt: Date.now(),
+      };
+    }
+    this.broadcastState();
+  }
+
+  togglePhoneMicMute(): void {
+    this.setPhoneMicMuted(!this.state.phoneMicMuted);
+  }
+
+  resyncMic(): void {
+    if (!this.state.currentItem) return;
+    this.state.phoneMicMuted = false;
+    this.state.micResyncSeq++;
+    if (this.state.micMode === 'phone_amp' && this.state.webrtcLink) {
+      this.state.webrtcLink = {
+        ...this.state.webrtcLink,
+        status: 'reconnecting',
+        updatedAt: Date.now(),
+      };
+    }
+    this.broadcastState();
+  }
+
+  openMicClaim(): void {
+    if (!this.state.currentItem) return;
+    this.state.currentItem = {
+      ...this.state.currentItem,
+      reservedBySessionId: null,
+    };
+    this.state.micClaimOpen = true;
+    this.state.phoneMicMuted = false;
+    this.state.micLive = null;
+    this.state.webrtcLink = null;
+    this.state.micResyncSeq++;
+    this.emitToast({
+      type: 'info',
+      code: this.state.currentItem.song.code,
+      title: 'PHONE MIC HANDOVER READY',
+      subtitle: 'Tap "Use My Phone Mic" on any phone to sing!',
+    });
+    this.broadcastState();
+  }
+
+  claimSongMic(params: {
+    queueId: string;
+    sessionId: string;
+    singerName?: string;
+  }): { ok: boolean; message: string } {
+    const cleanSid = params.sessionId?.trim();
+    if (!cleanSid || isHostSessionId(cleanSid)) {
+      return { ok: false, message: 'Invalid phone session' };
+    }
+    const cleanName = (params.singerName ?? '').trim().slice(0, 28);
+
+    // Case 1: Claiming the currently playing song's phone mic
+    if (this.state.currentItem && this.state.currentItem.queueId === params.queueId) {
+      const cur = this.state.currentItem;
+      const anotherPhoneLive =
+        cur.reservedBySessionId &&
+        cur.reservedBySessionId !== cleanSid &&
+        !this.state.micClaimOpen &&
+        this.state.micLive?.queueId === cur.queueId &&
+        this.state.micLive?.source === 'phone' &&
+        this.state.micLive?.micConnected;
+
+      if (anotherPhoneLive) {
+        return { ok: false, message: 'Another singer phone mic is already active on this song' };
+      }
+
+      this.state.currentItem = {
+        ...cur,
+        reservedBySessionId: cleanSid,
+        singerName: cur.singerName || cleanName,
+      };
+      this.state.micClaimOpen = false;
+      this.state.phoneMicMuted = false;
+      this.state.micLive = null;
+      this.state.webrtcLink = null;
+      this.state.micResyncSeq++;
+      this.armedSessions.add(cleanSid);
+      this.state.armedMicSessions = [...this.armedSessions];
+
+      this.emitToast({
+        type: 'reserved',
+        code: cur.song.code,
+        title: 'PHONE MIC LINKED!',
+        subtitle: `${this.state.currentItem.singerName || 'Singer'} connected to #${cur.song.code}`,
+      });
+      this.broadcastState();
+      return { ok: true, message: 'Phone mic linked to current song!' };
+    }
+
+    // Case 2: Linking phone mic ahead of time to an unclaimed/Host-reserved song in queue
+    const qIdx = this.state.queue.findIndex((q) => q.queueId === params.queueId);
+    if (qIdx !== -1) {
+      const item = this.state.queue[qIdx];
+      if (item.reservedBySessionId && item.reservedBySessionId !== cleanSid) {
+        return { ok: false, message: 'This queued song is already linked to another phone' };
+      }
+      const updatedQueue = [...this.state.queue];
+      updatedQueue[qIdx] = {
+        ...item,
+        reservedBySessionId: cleanSid,
+        singerName: item.singerName || cleanName,
+      };
+      this.state.queue = updatedQueue;
+      this.armedSessions.add(cleanSid);
+      this.state.armedMicSessions = [...this.armedSessions];
+      this.broadcastState();
+      return { ok: true, message: `Phone mic linked for #${item.song.code}!` };
+    }
+
+    return { ok: false, message: 'Song is no longer active' };
+  }
+
+  updateWebRtcStatus(payload: {
+    queueId: string;
+    status: WebRtcLinkStatus;
+    rttMs: number | null;
+  }): void {
+    if (!this.state.currentItem || this.state.currentItem.queueId !== payload.queueId) {
+      return;
+    }
+    this.state.webrtcLink = {
+      queueId: payload.queueId,
+      status: payload.status,
+      rttMs: payload.rttMs,
+      updatedAt: Date.now(),
+    };
+    this.broadcastState();
+  }
+
   updateMicTelemetry(telemetry: VocalTelemetry): void {
     if (this.state.micMode === 'off' || !this.state.micScoringEnabled || !this.state.currentItem) {
       return;
@@ -391,19 +605,52 @@ export class KaraokeEngine {
     if (telemetry.queueId !== this.state.currentItem.queueId) return;
     if (this.state.phase === 'scoring' || this.state.phase === 'idle') return;
 
-    // Source priority: in tv_mic mode ignore phone telemetry; in phone_* modes prefer phone telemetry once connected
+    // Source priority: in tv_mic mode ignore phone telemetry; in phone_* modes enforce phone session ownership
     if (this.state.micMode === 'tv_mic' && telemetry.source === 'phone') return;
-    if (
-      (this.state.micMode === 'phone_score' || this.state.micMode === 'phone_amp') &&
-      this.state.micLive?.queueId === this.state.currentItem.queueId &&
-      this.state.micLive?.source === 'phone' &&
-      this.state.micLive?.micConnected &&
-      telemetry.source === 'tv'
-    ) {
-      return;
+    if (this.state.micMode === 'phone_score' || this.state.micMode === 'phone_amp') {
+      if (telemetry.source === 'phone' && telemetry.sessionId) {
+        if (!this.state.currentItem.reservedBySessionId) {
+          this.state.currentItem = {
+            ...this.state.currentItem,
+            reservedBySessionId: telemetry.sessionId,
+          };
+          this.state.micClaimOpen = false;
+        } else if (this.state.currentItem.reservedBySessionId !== telemetry.sessionId) {
+          return;
+        }
+      }
+      if (
+        this.state.micLive?.queueId === this.state.currentItem.queueId &&
+        this.state.micLive?.source === 'phone' &&
+        this.state.micLive?.micConnected &&
+        telemetry.source === 'tv'
+      ) {
+        return;
+      }
     }
 
-    this.state.micLive = telemetry;
+    const effectiveMuted = Boolean(this.state.phoneMicMuted || telemetry.muted);
+    const normalized: VocalTelemetry = {
+      ...telemetry,
+      muted: effectiveMuted,
+      level: effectiveMuted || !telemetry.micConnected ? 0 : telemetry.level,
+      pitchHz: effectiveMuted || !telemetry.micConnected ? null : telemetry.pitchHz,
+      note: effectiveMuted || !telemetry.micConnected ? null : telemetry.note,
+      inTune: effectiveMuted || !telemetry.micConnected ? false : telemetry.inTune,
+      updatedAt: Date.now(),
+    };
+
+    if (
+      normalized.micConnected &&
+      normalized.elapsedSec >= 1 &&
+      (!this.bestSongTelemetry ||
+        this.bestSongTelemetry.queueId !== normalized.queueId ||
+        normalized.voicedSec >= this.bestSongTelemetry.voicedSec)
+    ) {
+      this.bestSongTelemetry = { ...normalized, micConnected: true };
+    }
+
+    this.state.micLive = normalized;
     this.broadcastState();
   }
 
@@ -417,12 +664,17 @@ export class KaraokeEngine {
     this.clearTimers();
 
     const finished = this.state.currentItem;
-    const candidateTelemetry =
-      options?.micTelemetry?.queueId === finished.queueId
+    const directOpt =
+      options?.micTelemetry?.queueId === finished.queueId && options.micTelemetry.micConnected
         ? options.micTelemetry
-        : this.state.micLive?.queueId === finished.queueId
-          ? this.state.micLive
-          : null;
+        : null;
+    const liveCandidate =
+      this.state.micLive?.queueId === finished.queueId && this.state.micLive.micConnected
+        ? this.state.micLive
+        : null;
+    const savedBest =
+      this.bestSongTelemetry?.queueId === finished.queueId ? this.bestSongTelemetry : null;
+    const candidateTelemetry = directOpt ?? liveCandidate ?? savedBest;
 
     const { score, tier, remark, voiceClip, breakdown } = computeSynchronizedScore({
       micScoringEnabled: this.state.micScoringEnabled,
@@ -450,6 +702,9 @@ export class KaraokeEngine {
     });
 
     this.state.micLive = null;
+    this.bestSongTelemetry = null;
+    this.state.phoneMicMuted = false;
+    this.state.webrtcLink = null;
     this.state.lastScore = scoreResult;
     this.state.hallOfFame = getHallOfFame(15);
     this.state.phase = 'scoring';
@@ -515,6 +770,8 @@ export class KaraokeEngine {
       this.state.phase = 'playing';
     }
     this.state.micLive = null;
+    this.bestSongTelemetry = null;
+    this.state.phoneMicMuted = false;
     this.state.lastPlaybackCommand = 'replay';
     this.state.playbackCommandSeq++;
     this.state.songStartedAt = Date.now();
@@ -596,7 +853,13 @@ export class KaraokeEngine {
     if (!valid.includes(mode)) return;
     this.state.micMode = mode;
     this.state.micScoringEnabled = mode !== 'off';
-    this.state.micLive = null;
+    this.state.phoneMicMuted = false;
+    if (mode !== 'phone_amp') {
+      this.state.webrtcLink = null;
+    }
+    if (mode === 'off' || mode === 'tv_mic') {
+      this.state.micLive = null;
+    }
     setSetting('micMode', mode);
     setSetting('micScoringEnabled', String(this.state.micScoringEnabled));
     this.broadcastState();

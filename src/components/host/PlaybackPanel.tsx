@@ -1,5 +1,7 @@
 import {
   ExternalLink,
+  Hand,
+  Lock,
   Mic,
   MicOff,
   Music,
@@ -7,6 +9,7 @@ import {
   Play,
   QrCode,
   Radio,
+  RefreshCw,
   RotateCcw,
   SkipForward,
   Smartphone,
@@ -46,6 +49,20 @@ interface PlaybackPanelProps {
 }
 
 export function PlaybackPanel({ state, socket, roomCode }: PlaybackPanelProps) {
+  const isPhoneMode = state.micMode === 'phone_score' || state.micMode === 'phone_amp';
+  const currentOwnerSid = state.currentItem?.reservedBySessionId ?? null;
+  const ownerPhoneArmed = Boolean(
+    currentOwnerSid && state.armedMicSessions?.includes(currentOwnerSid)
+  );
+  const isPhoneMuted = Boolean(state.phoneMicMuted || state.micLive?.muted);
+  const rtcLink =
+    state.webrtcLink && state.webrtcLink.queueId === state.currentItem?.queueId
+      ? state.webrtcLink
+      : null;
+  const localHttpsMicUrl =
+    !roomCode && state.httpsPort && state.selectedHostIp
+      ? `https://${state.selectedHostIp}:${state.httpsPort}/remote`
+      : null;
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 animate-fade-up">
@@ -297,55 +314,172 @@ export function PlaybackPanel({ state, socket, roomCode }: PlaybackPanelProps) {
             </div>
           )}
 
-          {/* Live Synchronized Microphone Telemetry Readout on Host Dashboard */}
+          {/* Live Synchronized Microphone Telemetry & Host Phone Mic Sync Controls */}
           {state.micMode !== 'off' && state.currentItem && (
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-1.5 border-t border-slate-800/90 text-xs">
-              {state.micLive?.micConnected ? (
-                <>
-                  <div className="flex items-center gap-2.5 min-w-[180px]">
-                    <span className="inline-flex items-center gap-1 font-osd font-bold text-lime-300 tracking-wider">
-                      {state.micLive.source === 'phone' ? (
-                        <>
-                          <Smartphone className="w-3.5 h-3.5" /> SINGER PHONE LIVE
-                        </>
-                      ) : (
-                        <>
-                          <Mic className="w-3.5 h-3.5" /> TV MIC LIVE
-                        </>
+            <div className="pt-2 border-t border-slate-800/90 space-y-2 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                {state.micLive?.micConnected ? (
+                  <>
+                    <div className="flex flex-wrap items-center gap-2.5 min-w-[200px]">
+                      <span
+                        className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border font-osd font-bold tracking-wider ${
+                          isPhoneMuted
+                            ? 'bg-rose-950/80 border-rose-400/70 text-rose-200'
+                            : state.micMode === 'phone_amp' && rtcLink?.status === 'live'
+                              ? 'bg-emerald-500/20 border-lime-400 text-lime-200'
+                              : 'bg-cyan-500/15 border-cyan-400/60 text-cyan-200'
+                        }`}
+                      >
+                        {isPhoneMuted ? (
+                          <>
+                            <MicOff className="w-3.5 h-3.5 text-rose-300" />
+                            SINGER MIC MUTED
+                          </>
+                        ) : state.micLive.source === 'phone' ? (
+                          state.micMode === 'phone_amp' ? (
+                            rtcLink?.status === 'live' ? (
+                              <>
+                                <Radio className="w-3.5 h-3.5 text-lime-300 animate-pulse" />
+                                PHONE LIVE + SPEAKER
+                                {rtcLink.rttMs !== null ? ` (${rtcLink.rttMs}ms)` : ''}
+                              </>
+                            ) : (
+                              <>
+                                <RefreshCw className="w-3.5 h-3.5 text-amber-300 animate-spin" />
+                                {rtcLink?.status === 'reconnecting'
+                                  ? 'RE-SYNCING TV SPEAKER...'
+                                  : 'LINKING TV SPEAKER...'}
+                              </>
+                            )
+                          ) : (
+                            <>
+                              <Smartphone className="w-3.5 h-3.5 text-lime-300" />
+                              SINGER PHONE LIVE
+                            </>
+                          )
+                        ) : (
+                          <>
+                            <Mic className="w-3.5 h-3.5 text-lime-300" /> TV MIC LIVE
+                          </>
+                        )}
+                      </span>
+
+                      <div className="w-24 h-2 rounded-full bg-slate-800 overflow-hidden">
+                        <div
+                          style={{
+                            width: `${isPhoneMuted ? 0 : Math.max(4, state.micLive.level)}%`,
+                          }}
+                          className="h-full rounded-full bg-gradient-to-r from-lime-400 to-emerald-300 transition-all duration-100"
+                        />
+                      </div>
+
+                      {!isPhoneMuted && state.micLive.note && (
+                        <span className="px-1.5 py-0.5 rounded bg-blue-950 border border-yellow-400/50 font-lcd font-bold text-yellow-300">
+                          ♪ {state.micLive.note}
+                          {state.micLive.inTune ? ' ★' : ''}
+                        </span>
                       )}
-                    </span>
-                    <div className="w-24 h-2 rounded-full bg-slate-800 overflow-hidden">
-                      <div
-                        style={{ width: `${Math.max(4, state.micLive.level)}%` }}
-                        className="h-full rounded-full bg-gradient-to-r from-lime-400 to-emerald-300 transition-all duration-300"
-                      />
                     </div>
-                    {state.micLive.note && (
-                      <span className="px-1.5 py-0.5 rounded bg-blue-950 border border-yellow-400/50 font-lcd font-bold text-yellow-300">
-                        ♪ {state.micLive.note}
+
+                    <div className="flex flex-wrap items-center gap-3 font-osd text-slate-300">
+                      <span>
+                        PITCH{' '}
+                        <strong className="font-lcd text-lime-300">
+                          {state.micLive.pitchAccuracy}%
+                        </strong>
+                      </span>
+                      <span>
+                        SUSTAIN{' '}
+                        <strong className="font-lcd text-yellow-300">
+                          {state.micLive.sustainAndFlow}%
+                        </strong>
+                      </span>
+                      <span>
+                        PROJ{' '}
+                        <strong className="font-lcd text-cyan-300">
+                          {state.micLive.voiceProjection}%
+                        </strong>
+                      </span>
+                      {state.micLive.detectedKey && (
+                        <span className="text-slate-400">({state.micLive.detectedKey})</span>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <div className="text-slate-300 font-osd tracking-wide flex items-center gap-2">
+                    {isPhoneMode ? (
+                      !currentOwnerSid || state.micClaimOpen ? (
+                        <span className="text-cyan-300">
+                          🎤 Open Mic — Any singer can tap &quot;Use My Phone Mic&quot; on /remote to
+                          connect!
+                        </span>
+                      ) : ownerPhoneArmed ? (
+                        <span className="text-lime-300">
+                          📱 Singer phone mic is ARMED — syncing audio stream...
+                        </span>
+                      ) : (
+                        <span className="text-slate-400">
+                          Waiting for singer phone mic permission — falls back to Classic Score if
+                          unavailable.
+                        </span>
+                      )
+                    ) : (
+                      <span className="text-slate-400">
+                        Waiting for TV browser microphone permission — falls back to Classic Score if
+                        no mic is connected.
                       </span>
                     )}
                   </div>
-                  <div className="flex flex-wrap items-center gap-3 font-osd text-slate-300">
-                    <span>
-                      PITCH <strong className="font-lcd text-lime-300">{state.micLive.pitchAccuracy}%</strong>
-                    </span>
-                    <span>
-                      SUSTAIN <strong className="font-lcd text-yellow-300">{state.micLive.sustainAndFlow}%</strong>
-                    </span>
-                    <span>
-                      PROJ <strong className="font-lcd text-cyan-300">{state.micLive.voiceProjection}%</strong>
-                    </span>
-                    {state.micLive.detectedKey && (
-                      <span className="text-slate-400">({state.micLive.detectedKey})</span>
+                )}
+              </div>
+
+              {/* Host Bi-Directional Phone Mic Sync Action Bar */}
+              {isPhoneMode && (
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => socket.emit('host:toggle-phone-mute')}
+                    disabled={!state.micLive?.micConnected && !state.phoneMicMuted}
+                    className={`px-2.5 py-1 rounded-lg border font-osd font-bold text-[11px] tracking-wider flex items-center gap-1.5 active:scale-95 transition-all disabled:opacity-40 disabled:pointer-events-none ${
+                      isPhoneMuted
+                        ? 'bg-lime-400 border-lime-300 text-slate-950'
+                        : 'bg-slate-900 border-slate-700 hover:border-rose-400/60 text-slate-200'
+                    }`}
+                  >
+                    {isPhoneMuted ? (
+                      <>
+                        <Mic className="w-3.5 h-3.5" /> UNMUTE SINGER
+                      </>
+                    ) : (
+                      <>
+                        <MicOff className="w-3.5 h-3.5 text-rose-300" /> MUTE SINGER
+                      </>
                     )}
-                  </div>
-                </>
-              ) : (
-                <div className="text-slate-400 font-osd tracking-wide">
-                  {state.micMode === 'phone_score' || state.micMode === 'phone_amp'
-                    ? 'Waiting for singer phone mic to activate — automatically falls back to Classic Score if unavailable.'
-                    : 'Waiting for TV browser microphone permission — falls back to Classic Score if no mic is connected.'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => socket.emit('host:resync-mic')}
+                    title="Force immediate WebRTC & vocal telemetry re-handshake with singer phone"
+                    className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 hover:border-cyan-400/60 text-cyan-200 font-osd font-bold text-[11px] tracking-wider flex items-center gap-1.5 active:scale-95 transition-all"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    RE-SYNC MIC
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => socket.emit('host:open-mic-claim')}
+                    title="Release current phone lock so another phone can tap Use My Phone Mic"
+                    className={`px-2.5 py-1 rounded-lg border font-osd font-bold text-[11px] tracking-wider flex items-center gap-1.5 active:scale-95 transition-all ${
+                      !currentOwnerSid || state.micClaimOpen
+                        ? 'bg-cyan-950/70 border-cyan-400/60 text-cyan-200'
+                        : 'bg-slate-900 border-slate-700 hover:border-amber-400/60 text-amber-200'
+                    }`}
+                  >
+                    <Hand className="w-3.5 h-3.5" />
+                    {!currentOwnerSid || state.micClaimOpen ? 'MIC CLAIM OPEN' : 'HANDOVER MIC'}
+                  </button>
                 </div>
               )}
             </div>
@@ -371,6 +505,21 @@ export function PlaybackPanel({ state, socket, roomCode }: PlaybackPanelProps) {
           >
             {state.remoteUrl}
           </a>
+          {isPhoneMode && localHttpsMicUrl && (
+            <div className="text-[11px] text-emerald-200/90 bg-emerald-950/50 border border-emerald-500/30 rounded-lg px-2 py-1">
+              <span className="inline-flex items-center gap-1 font-osd font-bold text-lime-300">
+                <Lock className="w-3 h-3" /> HTTPS PHONE MIC:
+              </span>{' '}
+              <a
+                href={localHttpsMicUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="font-lcd text-yellow-200 hover:underline break-all"
+              >
+                {localHttpsMicUrl}
+              </a>
+            </div>
+          )}
           {state.availableIps.length > 1 && (
             <div>
               <label className="block text-[10px] text-slate-400 uppercase mb-1">

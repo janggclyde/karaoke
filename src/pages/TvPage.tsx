@@ -26,7 +26,9 @@ export function TvPage() {
   const pcDigitsRef = useRef('');
   const pcSessionId = useRef(`tv_host_${getClientSessionId()}`);
   const lastMicWireAtRef = useRef(0);
+  const lastMicConnectedRef = useRef(false);
   const lastReplaySeqRef = useRef(0);
+  const lastMicResyncSeqRef = useRef(0);
   const rtcReceiverRef = useRef<TvWebRtcMicReceiver | null>(null);
   const socketRef = useRef<ReturnType<typeof useKaraokeSocket>['socket'] | null>(null);
 
@@ -62,7 +64,12 @@ export function TvPage() {
 
   // Initialize & clean up TV WebRTC wireless phone mic receiver (Mode B: phone_amp)
   useEffect(() => {
-    const receiver = new TvWebRtcMicReceiver((live) => setWirelessSpeakerLive(live));
+    const receiver = new TvWebRtcMicReceiver(
+      (live) => setWirelessSpeakerLive(live),
+      (report) => {
+        socketRef.current?.emit('tv:webrtc-status', report);
+      }
+    );
     rtcReceiverRef.current = receiver;
     return () => {
       receiver.destroy();
@@ -86,12 +93,15 @@ export function TvPage() {
     };
   }, [audioUnlocked, state?.phase, state?.idleBgmEnabled]);
 
-  // Subscribe to real-time Pitchy + Meyda vocal analyzer (~18 Hz local HUD, throttled ~650ms network sync)
+  // Subscribe to real-time Pitchy + Meyda vocal analyzer (~18 Hz local HUD, fast ~220ms network sync)
   useEffect(() => {
+    const wireIntervalMs = cloudMode ? 260 : 220;
     const unsub = vocalAnalyzer.subscribe((snap) => {
       setLiveMic(snap);
       const now = Date.now();
-      if (snap.queueId && now - lastMicWireAtRef.current >= 650) {
+      const connChanged = snap.micConnected !== lastMicConnectedRef.current;
+      if (snap.queueId && (connChanged || now - lastMicWireAtRef.current >= wireIntervalMs)) {
+        lastMicConnectedRef.current = snap.micConnected;
         lastMicWireAtRef.current = now;
         socket.emit('tv:mic-telemetry', snap);
       }
@@ -100,7 +110,7 @@ export function TvPage() {
       unsub();
       vocalAnalyzer.release();
     };
-  }, [socket]);
+  }, [cloudMode, socket]);
 
   // Manage real-time vocal pitch & spectral analysis lifecycle per song & MicMode
   useEffect(() => {
@@ -152,7 +162,7 @@ export function TvPage() {
     state?.currentItem?.reservedBySessionId,
   ]);
 
-  // Keep Mode B WebRTC TV speaker gain & classic videoke echo synced with Host settings
+  // Keep Mode B WebRTC TV speaker gain & classic videoke echo synced with Host & Phone Mute settings
   useEffect(() => {
     if (!state || !rtcReceiverRef.current) return;
     rtcReceiverRef.current.updateAudioSettings({
@@ -160,8 +170,33 @@ export function TvPage() {
       micEcho: state.micEcho ?? true,
       paused: state.phase === 'paused',
       tvMuted: state.muted,
+      phoneMicMuted: state.phoneMicMuted,
     });
-  }, [state?.micVolume, state?.micEcho, state?.phase, state?.muted, audioUnlocked]);
+  }, [
+    state?.micVolume,
+    state?.micEcho,
+    state?.phase,
+    state?.muted,
+    state?.phoneMicMuted,
+    audioUnlocked,
+  ]);
+
+  // Force WebRTC / TV mic re-handshake whenever Host clicks Re-Sync Mic
+  useEffect(() => {
+    if (!state) return;
+    if (state.micResyncSeq !== lastMicResyncSeqRef.current) {
+      lastMicResyncSeqRef.current = state.micResyncSeq;
+      if (state.micMode === 'phone_amp' && state.currentItem) {
+        rtcReceiverRef.current?.requestResync(socket);
+      } else if (state.micMode === 'tv_mic' && state.currentItem) {
+        void vocalAnalyzer.startForSong(
+          state.currentItem.queueId,
+          state.phase === 'paused',
+          'tv'
+        );
+      }
+    }
+  }, [socket, state?.micResyncSeq, state?.micMode, state?.currentItem, state?.phase]);
 
   // Reset vocal analyzer accumulators cleanly whenever Host/TV replays the current song
   useEffect(() => {

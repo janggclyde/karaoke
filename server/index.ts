@@ -13,6 +13,7 @@ import type {
   SongCategory,
   SoundboardClip,
   VocalTelemetry,
+  WebRtcLinkStatus,
   WebRtcSignalMessage,
 } from '../shared/types.js';
 import {
@@ -313,6 +314,45 @@ io.on('connection', (socket) => {
     }
   );
 
+  // Phone mic readiness, two-way mute, claim/handover, & WebRTC link telemetry
+  socket.on('mic:arm-status', (payload: { sessionId?: string; armed?: boolean }) => {
+    if (payload?.sessionId) {
+      engine.setSessionMicArmed(payload.sessionId, Boolean(payload.armed));
+    }
+  });
+
+  socket.on('mic:set-muted', (payload: { sessionId?: string; muted?: boolean }) => {
+    engine.setPhoneMicMuted(Boolean(payload?.muted), payload?.sessionId);
+  });
+
+  socket.on(
+    'mic:claim',
+    (
+      payload: { queueId?: string; sessionId?: string; singerName?: string },
+      ack?: (res: unknown) => void
+    ) => {
+      const res = engine.claimSongMic({
+        queueId: String(payload?.queueId ?? ''),
+        sessionId: String(payload?.sessionId ?? ''),
+        singerName: typeof payload?.singerName === 'string' ? payload.singerName : '',
+      });
+      if (typeof ack === 'function') ack(res);
+    }
+  );
+
+  socket.on(
+    'tv:webrtc-status',
+    (payload: { queueId?: string; status?: WebRtcLinkStatus; rttMs?: number | null }) => {
+      if (payload?.queueId && payload?.status) {
+        engine.updateWebRtcStatus({
+          queueId: payload.queueId,
+          status: payload.status,
+          rttMs: typeof payload.rttMs === 'number' ? payload.rttMs : null,
+        });
+      }
+    }
+  );
+
   // TV player & real-time vocal microphone telemetry events
   socket.on('tv:mic-telemetry', (payload: VocalTelemetry) => {
     if (payload?.queueId) {
@@ -384,6 +424,9 @@ io.on('connection', (socket) => {
     if (typeof payload?.volume === 'number') engine.setMicVolume(payload.volume);
   });
   socket.on('host:toggle-mic-echo', () => engine.toggleMicEcho());
+  socket.on('host:toggle-phone-mute', () => engine.togglePhoneMicMute());
+  socket.on('host:resync-mic', () => engine.resyncMic());
+  socket.on('host:open-mic-claim', () => engine.openMicClaim());
   socket.on('webrtc:signal', (payload: WebRtcSignalMessage) => {
     if (payload?.queueId && payload?.signal) {
       socket.broadcast.emit('webrtc:signal', payload);

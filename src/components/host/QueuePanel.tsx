@@ -5,6 +5,8 @@ import {
   ArrowUpToLine,
   Crown,
   ListMusic,
+  Mic,
+  Smartphone,
   Sparkles,
   Trash2,
   Trophy,
@@ -22,11 +24,18 @@ export function QueuePanel({ state, socket }: QueuePanelProps) {
   const [singer, setSinger] = useState('');
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
+  const isPhoneMode = state.micMode === 'phone_score' || state.micMode === 'phone_amp';
+
   const handleReserve = (priority: boolean) => {
     if (!code.trim()) return;
     socket.emit(
       'queue:reserve',
-      { code: code.trim(), singerName: singer.trim(), priority },
+      {
+        code: code.trim(),
+        singerName: singer.trim(),
+        sessionId: 'host_dashboard',
+        priority,
+      },
       (res: unknown) => {
         const parsed = res as ReserveResponse | undefined;
         setMsg({ ok: Boolean(parsed?.ok), text: parsed?.message || 'Done' });
@@ -134,9 +143,27 @@ export function QueuePanel({ state, socket }: QueuePanelProps) {
                       )}
                       <span className="truncate">{item.song.title}</span>
                     </div>
-                    <div className="text-xs text-slate-400 truncate">
-                      {item.song.artist}
-                      {item.singerName ? ` • 🎤 ${item.singerName}` : ''}
+                    <div className="text-xs text-slate-400 truncate flex items-center gap-1.5 flex-wrap">
+                      <span className="truncate">
+                        {item.song.artist}
+                        {item.singerName ? ` • 🎤 ${item.singerName}` : ''}
+                      </span>
+                      {isPhoneMode &&
+                        (item.reservedBySessionId ? (
+                          state.armedMicSessions?.includes(item.reservedBySessionId) ? (
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0 rounded bg-emerald-950 border border-emerald-400/50 text-emerald-300 text-[10px] font-osd font-bold">
+                              <Mic className="w-2.5 h-2.5" /> MIC ARMED
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0 rounded bg-slate-900 border border-cyan-500/40 text-cyan-300 text-[10px] font-osd font-bold">
+                              <Smartphone className="w-2.5 h-2.5" /> PHONE
+                            </span>
+                          )
+                        ) : (
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0 rounded bg-slate-900 border border-amber-400/40 text-amber-200 text-[10px] font-osd font-bold">
+                            OPEN MIC
+                          </span>
+                        ))}
                     </div>
                   </div>
                 </div>
