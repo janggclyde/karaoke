@@ -1,4 +1,5 @@
 import {
+  Bluetooth,
   ExternalLink,
   Hand,
   Lock,
@@ -29,7 +30,12 @@ const MIC_MODE_OPTIONS: Array<{
   desc: string;
 }> = [
   { mode: 'off', label: 'OFF (CLASSIC)', desc: 'Classic Platinum family score curve' },
-  { mode: 'tv_mic', label: 'TV / PC MIC', desc: 'Score using microphone plugged into TV/PC' },
+  {
+    mode: 'bt_speaker_mic',
+    label: 'BT SPEAKER + MIC',
+    desc: 'Syncs mic from a Bluetooth karaoke speaker+mic connected to PC (echo-tolerant, zero music ducking)',
+  },
+  { mode: 'tv_mic', label: 'TV / PC MIC', desc: 'Score using wired/USB microphone plugged into TV/PC' },
   {
     mode: 'phone_score',
     label: 'PHONE MIC (SCORE)',
@@ -37,7 +43,7 @@ const MIC_MODE_OPTIONS: Array<{
   },
   {
     mode: 'phone_amp',
-    label: 'PHONE LIVE MIC + SCORE',
+    label: 'PHONE LIVE + SCORE',
     desc: 'Auto-activates singer phone for TV speaker voice audio + echo + vocal scoring',
   },
 ];
@@ -50,6 +56,9 @@ interface PlaybackPanelProps {
 
 export function PlaybackPanel({ state, socket, roomCode }: PlaybackPanelProps) {
   const isPhoneMode = state.micMode === 'phone_score' || state.micMode === 'phone_amp';
+  const isPcOrBtMode = state.micMode === 'tv_mic' || state.micMode === 'bt_speaker_mic';
+  const tvDevices = state.tvMicDevices ?? [];
+  const hasDetectedBtInput = tvDevices.some((d) => d.isBluetooth);
   const currentOwnerSid = state.currentItem?.reservedBySessionId ?? null;
   const ownerPhoneArmed = Boolean(
     currentOwnerSid && state.armedMicSessions?.includes(currentOwnerSid)
@@ -244,7 +253,7 @@ export function PlaybackPanel({ state, socket, roomCode }: PlaybackPanelProps) {
             </span>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
             {MIC_MODE_OPTIONS.map((opt) => {
               const active = (state.micMode ?? 'phone_score') === opt.mode;
               return (
@@ -256,14 +265,18 @@ export function PlaybackPanel({ state, socket, roomCode }: PlaybackPanelProps) {
                     active
                       ? opt.mode === 'off'
                         ? 'bg-slate-800 border-slate-500 text-white'
-                        : opt.mode === 'phone_amp'
-                          ? 'bg-emerald-500/25 border-lime-400 text-lime-200 shadow-[0_0_14px_rgba(163,230,53,0.25)]'
-                          : 'bg-cyan-500/20 border-cyan-400 text-cyan-200 shadow-[0_0_14px_rgba(34,211,238,0.2)]'
+                        : opt.mode === 'bt_speaker_mic'
+                          ? 'bg-blue-500/25 border-blue-400 text-blue-100 shadow-[0_0_14px_rgba(96,165,250,0.3)]'
+                          : opt.mode === 'phone_amp'
+                            ? 'bg-emerald-500/25 border-lime-400 text-lime-200 shadow-[0_0_14px_rgba(163,230,53,0.25)]'
+                            : 'bg-cyan-500/20 border-cyan-400 text-cyan-200 shadow-[0_0_14px_rgba(34,211,238,0.2)]'
                       : 'bg-slate-900/90 border-slate-800 text-slate-400 hover:border-slate-600 hover:text-slate-200'
                   }`}
                 >
                   {opt.mode === 'off' ? (
                     <MicOff className="w-3.5 h-3.5 shrink-0" />
+                  ) : opt.mode === 'bt_speaker_mic' ? (
+                    <Bluetooth className="w-3.5 h-3.5 shrink-0 text-blue-300" />
                   ) : opt.mode === 'tv_mic' ? (
                     <Mic className="w-3.5 h-3.5 shrink-0" />
                   ) : opt.mode === 'phone_score' ? (
@@ -276,6 +289,127 @@ export function PlaybackPanel({ state, socket, roomCode }: PlaybackPanelProps) {
               );
             })}
           </div>
+
+          {/* Bluetooth Speaker + Mic / PC Hardware Mic Sync Controls */}
+          {isPcOrBtMode && (
+            <div className="pt-2 border-t border-slate-800/90 space-y-2.5 animate-fade-in">
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center">
+                <div className="md:col-span-6 space-y-1">
+                  <label className="text-[11px] font-osd font-bold tracking-wider text-blue-200 uppercase flex items-center gap-1.5">
+                    <Bluetooth className="w-3.5 h-3.5 text-blue-400" />
+                    {state.micMode === 'bt_speaker_mic'
+                      ? 'SYNCED BLUETOOTH SPEAKER / PC MIC INPUT'
+                      : 'PC / TV HARDWARE MICROPHONE INPUT'}
+                  </label>
+                  <select
+                    value={state.selectedTvMicId ?? ''}
+                    onChange={(e) =>
+                      socket.emit('host:select-tv-mic', { deviceId: e.target.value })
+                    }
+                    className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white outline-none focus:border-blue-400"
+                  >
+                    <option value="">
+                      {state.micMode === 'bt_speaker_mic'
+                        ? hasDetectedBtInput
+                          ? '🔵 Auto-Sync Bluetooth Speaker Mic (Recommended)'
+                          : '🔵 Auto-Sync Active Bluetooth / Default PC Mic'
+                        : 'System Default Microphone'}
+                    </option>
+                    {tvDevices.map((d) => (
+                      <option key={d.deviceId} value={d.deviceId}>
+                        {d.isBluetooth ? `🔵 [BT] ${d.label}` : d.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="md:col-span-3 space-y-1">
+                  <div className="flex items-center justify-between text-[11px] font-osd font-bold text-lime-300">
+                    <span>MIC GAIN BOOST</span>
+                    <span className="font-lcd text-yellow-300">{state.tvMicGain ?? 150}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={50}
+                    max={300}
+                    step={5}
+                    value={state.tvMicGain ?? 150}
+                    onChange={(e) =>
+                      socket.emit('host:set-tv-mic-gain', { gain: Number(e.target.value) })
+                    }
+                    className="w-full accent-lime-400 cursor-pointer"
+                  />
+                </div>
+
+                {state.micMode === 'bt_speaker_mic' ? (
+                  <div className="md:col-span-3 space-y-1">
+                    <div className="flex items-center justify-between text-[11px] font-osd font-bold text-cyan-300">
+                      <span>BT SYNC OFFSET</span>
+                      <span className="font-lcd text-yellow-300">{state.btLatencyMs ?? 140}ms</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={400}
+                      step={10}
+                      value={state.btLatencyMs ?? 140}
+                      onChange={(e) =>
+                        socket.emit('host:set-bt-latency', {
+                          latencyMs: Number(e.target.value),
+                        })
+                      }
+                      className="w-full accent-cyan-400 cursor-pointer"
+                    />
+                  </div>
+                ) : (
+                  <div className="md:col-span-3 flex items-end justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => socket.emit('host:resync-mic')}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 hover:border-cyan-400/60 text-cyan-200 font-osd font-bold text-[11px] tracking-wider flex items-center gap-1.5 active:scale-95 transition-all"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      REFRESH MIC
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => socket.emit('host:resync-mic')}
+                    className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 hover:border-blue-400/70 text-blue-200 font-osd font-bold tracking-wider flex items-center gap-1.5 active:scale-95 transition-all"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    SYNC BT DEVICES
+                  </button>
+
+                  {state.phase === 'idle' && (
+                    <button
+                      type="button"
+                      onClick={() => socket.emit('host:toggle-tv-mic-test')}
+                      className={`px-2.5 py-1 rounded-lg border font-osd font-bold tracking-wider flex items-center gap-1.5 active:scale-95 transition-all ${
+                        state.tvMicTesting
+                          ? 'bg-lime-400 border-lime-300 text-slate-950 shadow-[0_0_12px_rgba(163,230,53,0.4)]'
+                          : 'bg-slate-900 border-slate-700 hover:border-lime-400/60 text-lime-200'
+                      }`}
+                    >
+                      <Mic className="w-3.5 h-3.5" />
+                      {state.tvMicTesting ? 'STOP MIC TEST' : 'TEST SPEAKER MIC'}
+                    </button>
+                  )}
+                </div>
+
+                <span className="text-slate-400">
+                  {state.micMode === 'bt_speaker_mic'
+                    ? 'Echo-compensated vocal DSP active • Zero music ducking'
+                    : 'Direct PC mic vocal DSP active • Zero music ducking'}
+                </span>
+              </div>
+            </div>
+          )}
 
           {/* Mode B Controls: Wireless TV Speaker Mic Volume & Classic Videoke Vocal Echo */}
           {state.micMode === 'phone_amp' && (
@@ -315,7 +449,7 @@ export function PlaybackPanel({ state, socket, roomCode }: PlaybackPanelProps) {
           )}
 
           {/* Live Synchronized Microphone Telemetry & Host Phone Mic Sync Controls */}
-          {state.micMode !== 'off' && state.currentItem && (
+          {state.micMode !== 'off' && (state.currentItem || (isPcOrBtMode && state.tvMicTesting)) && (
             <div className="pt-2 border-t border-slate-800/90 space-y-2 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 {state.micLive?.micConnected ? (
@@ -357,6 +491,10 @@ export function PlaybackPanel({ state, socket, roomCode }: PlaybackPanelProps) {
                               SINGER PHONE LIVE
                             </>
                           )
+                        ) : state.micMode === 'bt_speaker_mic' ? (
+                          <>
+                            <Bluetooth className="w-3.5 h-3.5 text-blue-300" /> BT SPEAKER MIC LIVE
+                          </>
                         ) : (
                           <>
                             <Mic className="w-3.5 h-3.5 text-lime-300" /> TV MIC LIVE

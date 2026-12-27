@@ -3,6 +3,7 @@ import os from 'node:os';
 import type { Server as SocketIOServer } from 'socket.io';
 import { computeSynchronizedScore } from '../shared/scoring.js';
 import type {
+  AudioInputDeviceInfo,
   KaraokeState,
   MicMode,
   NetworkInterfaceInfo,
@@ -96,7 +97,13 @@ export class KaraokeEngine {
         ? savedIp
         : availableIps[0].address;
 
-    const validMicModes: MicMode[] = ['off', 'tv_mic', 'phone_score', 'phone_amp'];
+    const validMicModes: MicMode[] = [
+      'off',
+      'tv_mic',
+      'bt_speaker_mic',
+      'phone_score',
+      'phone_amp',
+    ];
     const rawSavedMode = getSetting('micMode') as MicMode | null;
     const initialMicMode: MicMode =
       rawSavedMode && validMicModes.includes(rawSavedMode)
@@ -130,6 +137,11 @@ export class KaraokeEngine {
       webrtcLink: null,
       armedMicSessions: [],
       micLive: null,
+      tvMicDevices: [],
+      selectedTvMicId: getSetting('selectedTvMicId') ?? '',
+      tvMicGain: Number(getSetting('tvMicGain') ?? 150),
+      btLatencyMs: Number(getSetting('btLatencyMs') ?? 140),
+      tvMicTesting: false,
       selectedHostIp,
       availableIps,
       serverPort,
@@ -149,8 +161,11 @@ export class KaraokeEngine {
 
   private checkStaleMicTelemetry(): void {
     const live = this.state.micLive;
-    if (!live || !live.micConnected || !this.state.currentItem) return;
-    if (this.state.phase === 'idle' || this.state.phase === 'scoring') return;
+    if (!live || !live.micConnected) return;
+    const isTestActive = this.state.phase === 'idle' && Boolean(this.state.tvMicTesting);
+    if (!isTestActive && (!this.state.currentItem || this.state.phase === 'idle' || this.state.phase === 'scoring')) {
+      return;
+    }
     if (Date.now() - live.updatedAt > MIC_STALE_TIMEOUT_MS) {
       this.state.micLive = {
         ...live,
@@ -395,6 +410,7 @@ export class KaraokeEngine {
     this.bestSongTelemetry = null;
     this.state.phoneMicMuted = false;
     this.state.webrtcLink = null;
+    this.state.tvMicTesting = false;
 
     const next = this.state.queue.shift() ?? null;
     if (!next) {
@@ -476,7 +492,7 @@ export class KaraokeEngine {
   }
 
   resyncMic(): void {
-    if (!this.state.currentItem) return;
+    if (!this.state.currentItem && !this.state.tvMicTesting) return;
     this.state.phoneMicMuted = false;
     this.state.micResyncSeq++;
     if (this.state.micMode === 'phone_amp' && this.state.webrtcLink) {
@@ -485,6 +501,54 @@ export class KaraokeEngine {
         status: 'reconnecting',
         updatedAt: Date.now(),
       };
+    }
+    this.broadcastState();
+  }
+
+  updateTvMicDevices(devices: AudioInputDeviceInfo[]): void {
+    if (!Array.isArray(devices)) return;
+    const sanitized: AudioInputDeviceInfo[] = devices
+      .slice(0, 24)
+      .map((d, idx) => ({
+        deviceId: String(d?.deviceId ?? ''),
+        label: String(d?.label || `Microphone ${idx + 1}`).slice(0, 96),
+        isBluetooth: Boolean(d?.isBluetooth),
+      }));
+    this.state.tvMicDevices = sanitized;
+    this.broadcastState();
+  }
+
+  selectTvMicDevice(deviceId: string): void {
+    const clean = typeof deviceId === 'string' ? deviceId.trim().slice(0, 160) : '';
+    this.state.selectedTvMicId = clean;
+    setSetting('selectedTvMicId', clean);
+    this.state.micResyncSeq++;
+    this.broadcastState();
+  }
+
+  setTvMicGain(gain: number): void {
+    const clamped = Math.max(50, Math.min(300, Math.round(gain)));
+    this.state.tvMicGain = clamped;
+    setSetting('tvMicGain', String(clamped));
+    this.broadcastState();
+  }
+
+  setBtLatencyMs(latencyMs: number): void {
+    const clamped = Math.max(0, Math.min(400, Math.round(latencyMs)));
+    this.state.btLatencyMs = clamped;
+    setSetting('btLatencyMs', String(clamped));
+    this.broadcastState();
+  }
+
+  setTvMicTesting(enabled?: boolean): void {
+    const next = typeof enabled === 'boolean' ? enabled : !this.state.tvMicTesting;
+    this.state.tvMicTesting = next;
+    if (next && (this.state.micMode === 'off' || this.state.micMode === 'phone_score' || this.state.micMode === 'phone_amp')) {
+      this.setMicMode('bt_speaker_mic');
+      return;
+    }
+    if (!next && this.state.phase === 'idle') {
+      this.state.micLive = null;
     }
     this.broadcastState();
   }
@@ -599,14 +663,34 @@ export class KaraokeEngine {
   }
 
   updateMicTelemetry(telemetry: VocalTelemetry): void {
-    if (this.state.micMode === 'off' || !this.state.micScoringEnabled || !this.state.currentItem) {
+    if (this.state.micMode === 'off' || !this.state.micScoringEnabled) {
       return;
     }
+    const isPcOrBtMode =
+      this.state.micMode === 'tv_mic' || this.state.micMode === 'bt_speaker_mic';
+
+    // Support live Bluetooth / PC Mic Test during Standby/Idle
+    if (
+      this.state.phase === 'idle' &&
+      this.state.tvMicTesting &&
+      isPcOrBtMode &&
+      telemetry.queueId === '__mic_test__' &&
+      telemetry.source === 'tv'
+    ) {
+      this.state.micLive = {
+        ...telemetry,
+        updatedAt: Date.now(),
+      };
+      this.broadcastState();
+      return;
+    }
+
+    if (!this.state.currentItem) return;
     if (telemetry.queueId !== this.state.currentItem.queueId) return;
     if (this.state.phase === 'scoring' || this.state.phase === 'idle') return;
 
-    // Source priority: in tv_mic mode ignore phone telemetry; in phone_* modes enforce phone session ownership
-    if (this.state.micMode === 'tv_mic' && telemetry.source === 'phone') return;
+    // Source priority: in tv_mic / bt_speaker_mic modes ignore phone telemetry; in phone_* modes enforce phone session ownership
+    if (isPcOrBtMode && telemetry.source === 'phone') return;
     if (this.state.micMode === 'phone_score' || this.state.micMode === 'phone_amp') {
       if (telemetry.source === 'phone' && telemetry.sessionId) {
         if (!this.state.currentItem.reservedBySessionId) {
@@ -849,15 +933,18 @@ export class KaraokeEngine {
   }
 
   setMicMode(mode: MicMode): void {
-    const valid: MicMode[] = ['off', 'tv_mic', 'phone_score', 'phone_amp'];
+    const valid: MicMode[] = ['off', 'tv_mic', 'bt_speaker_mic', 'phone_score', 'phone_amp'];
     if (!valid.includes(mode)) return;
     this.state.micMode = mode;
     this.state.micScoringEnabled = mode !== 'off';
     this.state.phoneMicMuted = false;
+    if (mode !== 'tv_mic' && mode !== 'bt_speaker_mic') {
+      this.state.tvMicTesting = false;
+    }
     if (mode !== 'phone_amp') {
       this.state.webrtcLink = null;
     }
-    if (mode === 'off' || mode === 'tv_mic') {
+    if (mode === 'off' || mode === 'tv_mic' || mode === 'bt_speaker_mic') {
       this.state.micLive = null;
     }
     setSetting('micMode', mode);

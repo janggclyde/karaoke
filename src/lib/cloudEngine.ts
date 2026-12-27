@@ -1,6 +1,7 @@
 import { createClient, type RealtimeChannel, type SupabaseClient } from '@supabase/supabase-js';
 import { computeSynchronizedScore } from '../../shared/scoring';
 import type {
+  AudioInputDeviceInfo,
   HallOfFameEntry,
   KaraokeState,
   MicMode,
@@ -158,7 +159,13 @@ export class CloudTvEngine {
 
     const remoteUrl = `${window.location.origin}/remote?room=${encodeURIComponent(roomCode)}`;
 
-    const validMicModes: MicMode[] = ['off', 'tv_mic', 'phone_score', 'phone_amp'];
+    const validMicModes: MicMode[] = [
+      'off',
+      'tv_mic',
+      'bt_speaker_mic',
+      'phone_score',
+      'phone_amp',
+    ];
     const rawSavedMode = localStorage.getItem('videoke_mic_mode') as MicMode | null;
     const initialMicMode: MicMode =
       rawSavedMode && validMicModes.includes(rawSavedMode)
@@ -187,6 +194,11 @@ export class CloudTvEngine {
       webrtcLink: null,
       armedMicSessions: [],
       micLive: null,
+      tvMicDevices: [],
+      selectedTvMicId: localStorage.getItem('videoke_mic_device_id') ?? '',
+      tvMicGain: Number(localStorage.getItem('videoke_tv_mic_gain') ?? 150),
+      btLatencyMs: Number(localStorage.getItem('videoke_bt_latency_ms') ?? 140),
+      tvMicTesting: false,
       selectedHostIp: roomCode,
       availableIps: [],
       serverPort: 443,
@@ -206,8 +218,14 @@ export class CloudTvEngine {
   private checkStaleMicTelemetry(): void {
     if (this.destroyed) return;
     const live = this.state.micLive;
-    if (!live || !live.micConnected || !this.state.currentItem) return;
-    if (this.state.phase === 'idle' || this.state.phase === 'scoring') return;
+    if (!live || !live.micConnected) return;
+    const isTestActive = this.state.phase === 'idle' && Boolean(this.state.tvMicTesting);
+    if (
+      !isTestActive &&
+      (!this.state.currentItem || this.state.phase === 'idle' || this.state.phase === 'scoring')
+    ) {
+      return;
+    }
     if (Date.now() - live.updatedAt > MIC_STALE_TIMEOUT_MS) {
       this.state.micLive = {
         ...live,
@@ -257,6 +275,7 @@ export class CloudTvEngine {
         'mic:set-muted',
         'mic:claim',
         'tv:webrtc-status',
+        'tv:mic-devices',
         'tv:mic-telemetry',
         'host:toggle-pause',
         'host:skip',
@@ -271,6 +290,10 @@ export class CloudTvEngine {
         'host:toggle-idle-bgm',
         'host:toggle-mic-scoring',
         'host:set-mic-mode',
+        'host:select-tv-mic',
+        'host:set-tv-mic-gain',
+        'host:set-bt-latency',
+        'host:toggle-tv-mic-test',
         'host:set-mic-volume',
         'host:toggle-mic-echo',
         'host:toggle-phone-mute',
@@ -457,6 +480,19 @@ export class CloudTvEngine {
         }
         break;
       }
+      case 'tv:mic-devices': {
+        if (Array.isArray(p.devices)) {
+          this.state.tvMicDevices = (p.devices as AudioInputDeviceInfo[])
+            .slice(0, 24)
+            .map((d, idx) => ({
+              deviceId: String(d?.deviceId ?? ''),
+              label: String(d?.label || `Microphone ${idx + 1}`).slice(0, 96),
+              isBluetooth: Boolean(d?.isBluetooth),
+            }));
+          this.broadcastState();
+        }
+        break;
+      }
       case 'tv:mic-telemetry': {
         if (p && typeof p.queueId === 'string') {
           this.updateMicTelemetry(p as unknown as VocalTelemetry);
@@ -538,6 +574,52 @@ export class CloudTvEngine {
           this.setMicMode(p.mode as MicMode);
         }
         break;
+      case 'host:select-tv-mic': {
+        const clean = typeof p.deviceId === 'string' ? p.deviceId.trim().slice(0, 160) : '';
+        this.state.selectedTvMicId = clean;
+        if (clean) localStorage.setItem('videoke_mic_device_id', clean);
+        else localStorage.removeItem('videoke_mic_device_id');
+        this.state.micResyncSeq++;
+        this.broadcastState();
+        break;
+      }
+      case 'host:set-tv-mic-gain': {
+        if (typeof p.gain === 'number') {
+          const clamped = Math.max(50, Math.min(300, Math.round(p.gain)));
+          this.state.tvMicGain = clamped;
+          localStorage.setItem('videoke_tv_mic_gain', String(clamped));
+          this.broadcastState();
+        }
+        break;
+      }
+      case 'host:set-bt-latency': {
+        if (typeof p.latencyMs === 'number') {
+          const clamped = Math.max(0, Math.min(400, Math.round(p.latencyMs)));
+          this.state.btLatencyMs = clamped;
+          localStorage.setItem('videoke_bt_latency_ms', String(clamped));
+          this.broadcastState();
+        }
+        break;
+      }
+      case 'host:toggle-tv-mic-test': {
+        const next =
+          typeof p.enabled === 'boolean' ? p.enabled : !this.state.tvMicTesting;
+        this.state.tvMicTesting = next;
+        if (
+          next &&
+          (this.state.micMode === 'off' ||
+            this.state.micMode === 'phone_score' ||
+            this.state.micMode === 'phone_amp')
+        ) {
+          this.setMicMode('bt_speaker_mic');
+          break;
+        }
+        if (!next && this.state.phase === 'idle') {
+          this.state.micLive = null;
+        }
+        this.broadcastState();
+        break;
+      }
       case 'host:set-mic-volume':
         if (typeof p.volume === 'number') {
           const v = Math.max(0, Math.min(150, Math.round(p.volume)));
@@ -798,6 +880,7 @@ export class CloudTvEngine {
     this.state.micLive = null;
     this.bestSongTelemetry = null;
     this.state.phoneMicMuted = false;
+    this.state.tvMicTesting = false;
     this.state.webrtcLink = null;
     const next = this.state.queue.shift() ?? null;
     if (!next) {
@@ -872,7 +955,7 @@ export class CloudTvEngine {
   }
 
   private resyncMic(): void {
-    if (!this.state.currentItem) return;
+    if (!this.state.currentItem && !this.state.tvMicTesting) return;
     this.state.phoneMicMuted = false;
     this.state.micResyncSeq++;
     if (this.state.micMode === 'phone_amp' && this.state.webrtcLink) {
@@ -993,15 +1076,18 @@ export class CloudTvEngine {
   }
 
   private setMicMode(mode: MicMode): void {
-    const valid: MicMode[] = ['off', 'tv_mic', 'phone_score', 'phone_amp'];
+    const valid: MicMode[] = ['off', 'tv_mic', 'bt_speaker_mic', 'phone_score', 'phone_amp'];
     if (!valid.includes(mode)) return;
     this.state.micMode = mode;
     this.state.micScoringEnabled = mode !== 'off';
     this.state.phoneMicMuted = false;
+    if (mode !== 'tv_mic' && mode !== 'bt_speaker_mic') {
+      this.state.tvMicTesting = false;
+    }
     if (mode !== 'phone_amp') {
       this.state.webrtcLink = null;
     }
-    if (mode === 'off' || mode === 'tv_mic') {
+    if (mode === 'off' || mode === 'tv_mic' || mode === 'bt_speaker_mic') {
       this.state.micLive = null;
     }
     localStorage.setItem('videoke_mic_mode', mode);
@@ -1010,13 +1096,32 @@ export class CloudTvEngine {
   }
 
   private updateMicTelemetry(telemetry: VocalTelemetry): void {
-    if (this.state.micMode === 'off' || !this.state.micScoringEnabled || !this.state.currentItem) {
+    if (this.state.micMode === 'off' || !this.state.micScoringEnabled) {
       return;
     }
+    const isPcOrBtMode =
+      this.state.micMode === 'tv_mic' || this.state.micMode === 'bt_speaker_mic';
+
+    if (
+      this.state.phase === 'idle' &&
+      this.state.tvMicTesting &&
+      isPcOrBtMode &&
+      telemetry.queueId === '__mic_test__' &&
+      telemetry.source === 'tv'
+    ) {
+      this.state.micLive = {
+        ...telemetry,
+        updatedAt: Date.now(),
+      };
+      this.broadcastState();
+      return;
+    }
+
+    if (!this.state.currentItem) return;
     if (telemetry.queueId !== this.state.currentItem.queueId) return;
     if (this.state.phase === 'scoring' || this.state.phase === 'idle') return;
 
-    if (this.state.micMode === 'tv_mic' && telemetry.source === 'phone') return;
+    if (isPcOrBtMode && telemetry.source === 'phone') return;
     if (this.state.micMode === 'phone_score' || this.state.micMode === 'phone_amp') {
       if (telemetry.source === 'phone' && telemetry.sessionId) {
         if (!this.state.currentItem.reservedBySessionId) {

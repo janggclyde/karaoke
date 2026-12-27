@@ -9,6 +9,7 @@ declare global {
         opts: Record<string, unknown>
       ) => YTPlayerInstance;
       PlayerState: {
+        UNSTARTED?: number;
         ENDED: number;
         PLAYING: number;
         PAUSED: number;
@@ -21,15 +22,19 @@ declare global {
 }
 
 interface YTPlayerInstance {
-  loadVideoById: (id: string) => void;
+  loadVideoById: (idOrOpts: string | { videoId: string; startSeconds?: number }, startSeconds?: number) => void;
+  cueVideoById?: (id: string) => void;
   playVideo: () => void;
   pauseVideo: () => void;
+  stopVideo?: () => void;
   seekTo: (sec: number, allowSeekAhead: boolean) => void;
   setVolume: (vol: number) => void;
   mute: () => void;
   unMute: () => void;
+  isMuted?: () => boolean;
   getCurrentTime: () => number;
   getPlayerState: () => number;
+  getIframe?: () => HTMLIFrameElement;
   destroy: () => void;
 }
 
@@ -51,7 +56,9 @@ function loadYouTubeApi(): Promise<void> {
 }
 
 interface VideoPlayerProps {
-  item: QueueItem;
+  item: QueueItem | null;
+  active: boolean;
+  audioUnlocked: boolean;
   paused: boolean;
   volume: number;
   muted: boolean;
@@ -61,8 +68,19 @@ interface VideoPlayerProps {
   onYouTubeError: (songId: number, youtubeId: string, errorCode: number) => void;
 }
 
+/**
+ * Persistent Fullscreen-Safe Karaoke Video Player.
+ *
+ * Keeps a single YouTube IFrame Player + single HTML5 <video> element alive across
+ * idle -> intro -> playing -> scoring -> next queued song transitions.
+ * Destroying and recreating cross-origin iframes while in Fullscreen mode causes browsers
+ * to revoke transient autoplay activation on the next queued song; reusing the persistent
+ * player via `loadVideoById()` preserves fullscreen autoplay indefinitely.
+ */
 export function VideoPlayer({
   item,
+  active,
+  audioUnlocked,
   paused,
   volume,
   muted,
@@ -73,35 +91,137 @@ export function VideoPlayer({
 }: VideoPlayerProps) {
   const ytContainerRef = useRef<HTMLDivElement | null>(null);
   const ytPlayerRef = useRef<YTPlayerInstance | null>(null);
+  const ytReadyRef = useRef(false);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
+
   const onEndedRef = useRef(onEnded);
   const onYtErrorRef = useRef(onYouTubeError);
   const lastSeqRef = useRef(playbackCommandSeq);
+  const loadedYtKeyRef = useRef('');
+  const loadedLocalKeyRef = useRef('');
+  const endedQueueIdRef = useRef('');
+  const forcedAutoplayMuteRef = useRef(false);
+  const watchdogTimersRef = useRef<number[]>([]);
+
+  const itemRef = useRef(item);
+  const activeRef = useRef(active);
+  const audioUnlockedRef = useRef(audioUnlocked);
+  const pausedRef = useRef(paused);
+  const volumeRef = useRef(volume);
+  const mutedRef = useRef(muted);
 
   onEndedRef.current = onEnded;
   onYtErrorRef.current = onYouTubeError;
+  itemRef.current = item;
+  activeRef.current = active;
+  audioUnlockedRef.current = audioUnlocked;
+  pausedRef.current = paused;
+  volumeRef.current = volume;
+  mutedRef.current = muted;
 
-  const isYouTube = item.song.sourceType === 'youtube';
-  const youtubeId = item.song.youtubeId;
-  const localUrl = item.song.localPath ? `/media/${encodeURI(item.song.localPath)}` : '';
+  const isYouTube = Boolean(active && item && item.song.sourceType === 'youtube' && item.song.youtubeId);
+  const isLocal = Boolean(active && item && item.song.sourceType === 'local' && item.song.localPath);
+  const youtubeId = item?.song.youtubeId ?? '';
+  const localUrl = item?.song.localPath ? `/media/${encodeURI(item.song.localPath)}` : '';
+  const ytSongKey = isYouTube && item ? `${item.queueId}:${youtubeId}` : '';
+  const localSongKey = isLocal && item ? `${item.queueId}:${localUrl}` : '';
 
-  // Mount / reload YouTube player whenever queueId or youtubeId (e.g. after auto-heal) changes
-  useEffect(() => {
-    if (!isYouTube || !youtubeId) return;
-    let cancelled = false;
+  const clearWatchdogs = () => {
+    for (const id of watchdogTimersRef.current) {
+      window.clearTimeout(id);
+    }
+    watchdogTimersRef.current = [];
+  };
 
-    const mountPlayer = async () => {
-      await loadYouTubeApi();
-      if (cancelled || !ytContainerRef.current || !window.YT?.Player) return;
-
-      // Clear previous player cleanly
-      if (ytPlayerRef.current) {
+  const scheduleYouTubeAutoplayWatchdogs = (expectedKey: string) => {
+    clearWatchdogs();
+    const checkpoints = [450, 1150, 2300];
+    checkpoints.forEach((delayMs, idx) => {
+      const timer = window.setTimeout(() => {
+        const p = ytPlayerRef.current;
+        if (!p || !ytReadyRef.current) return;
+        if (loadedYtKeyRef.current !== expectedKey || !activeRef.current || pausedRef.current) {
+          return;
+        }
         try {
-          ytPlayerRef.current.destroy();
+          const st = p.getPlayerState();
+          // 1 = PLAYING, 3 = BUFFERING, 0 = ENDED
+          if (st === 1 || st === 3 || st === 0) return;
+
+          if (idx < checkpoints.length - 1 || audioUnlockedRef.current) {
+            p.setVolume(volumeRef.current);
+            if (mutedRef.current) p.mute();
+            else p.unMute();
+            p.playVideo();
+          } else {
+            // Last-resort fallback if browser blocked unmuted start prior to user unlock click
+            forcedAutoplayMuteRef.current = true;
+            p.mute();
+            p.playVideo();
+          }
+        } catch {
+          // ignore transient iframe state errors
+        }
+      }, delayMs);
+      watchdogTimersRef.current.push(timer);
+    });
+  };
+
+  const syncYouTubeSong = () => {
+    const p = ytPlayerRef.current;
+    if (!p || !ytReadyRef.current) return;
+
+    const curItem = itemRef.current;
+    const curIsYt = Boolean(
+      activeRef.current && curItem && curItem.song.sourceType === 'youtube' && curItem.song.youtubeId
+    );
+    const curYtId = curItem?.song.youtubeId ?? '';
+    const desiredKey = curIsYt && curItem ? `${curItem.queueId}:${curYtId}` : '';
+
+    if (!desiredKey) {
+      clearWatchdogs();
+      if (loadedYtKeyRef.current) {
+        loadedYtKeyRef.current = '';
+        forcedAutoplayMuteRef.current = false;
+        try {
+          if (p.stopVideo) p.stopVideo();
+          else p.pauseVideo();
         } catch {
           // ignore
         }
-        ytPlayerRef.current = null;
+      }
+      return;
+    }
+
+    if (loadedYtKeyRef.current !== desiredKey) {
+      loadedYtKeyRef.current = desiredKey;
+      endedQueueIdRef.current = '';
+      forcedAutoplayMuteRef.current = false;
+      try {
+        p.setVolume(volumeRef.current);
+        if (mutedRef.current) p.mute();
+        else p.unMute();
+        p.loadVideoById(curYtId, 0);
+        if (pausedRef.current) {
+          p.pauseVideo();
+        } else {
+          p.playVideo();
+          scheduleYouTubeAutoplayWatchdogs(desiredKey);
+        }
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  // Mount persistent YouTube IFrame Player ONCE for the entire TV session
+  useEffect(() => {
+    let cancelled = false;
+
+    const initPersistentYouTubePlayer = async () => {
+      await loadYouTubeApi();
+      if (cancelled || !ytContainerRef.current || !window.YT?.Player || ytPlayerRef.current) {
+        return;
       }
 
       const mountNode = document.createElement('div');
@@ -110,8 +230,7 @@ export function VideoPlayer({
       ytContainerRef.current.innerHTML = '';
       ytContainerRef.current.appendChild(mountNode);
 
-      ytPlayerRef.current = new window.YT.Player(mountNode, {
-        videoId: youtubeId,
+      const player = new window.YT.Player(mountNode, {
         width: '100%',
         height: '100%',
         playerVars: {
@@ -128,29 +247,90 @@ export function VideoPlayer({
         events: {
           onReady: (e: { target: YTPlayerInstance }) => {
             if (cancelled) return;
-            e.target.setVolume(volume);
-            if (muted) e.target.mute();
-            else e.target.unMute();
-            if (!paused) e.target.playVideo();
+            ytReadyRef.current = true;
+            try {
+              const iframe = e.target.getIframe?.();
+              if (iframe) {
+                iframe.setAttribute(
+                  'allow',
+                  'autoplay; fullscreen; encrypted-media; picture-in-picture'
+                );
+              }
+            } catch {
+              // ignore
+            }
+            syncYouTubeSong();
           },
-          onStateChange: (e: { data: number }) => {
-            if (cancelled) return;
-            if (e.data === window.YT?.PlayerState.ENDED) {
-              onEndedRef.current();
+          onStateChange: (e: { data: number; target: YTPlayerInstance }) => {
+            if (cancelled || !loadedYtKeyRef.current || !activeRef.current) return;
+            const ytState = window.YT?.PlayerState;
+
+            // If YouTube cues the video instead of auto-starting, trigger play immediately
+            if (e.data === ytState?.CUED && !pausedRef.current) {
+              try {
+                e.target.playVideo();
+              } catch {
+                // ignore
+              }
+              return;
+            }
+
+            if (e.data === ytState?.PLAYING) {
+              if (
+                forcedAutoplayMuteRef.current &&
+                audioUnlockedRef.current &&
+                !mutedRef.current
+              ) {
+                forcedAutoplayMuteRef.current = false;
+                try {
+                  e.target.unMute();
+                  e.target.setVolume(volumeRef.current);
+                } catch {
+                  // ignore
+                }
+              }
+              return;
+            }
+
+            if (e.data === ytState?.ENDED) {
+              const qId = itemRef.current?.queueId ?? '';
+              if (qId && endedQueueIdRef.current !== qId) {
+                endedQueueIdRef.current = qId;
+                onEndedRef.current();
+              }
             }
           },
           onError: (e: { data: number }) => {
-            if (cancelled) return;
-            onYtErrorRef.current(item.song.id, youtubeId, e.data);
+            if (cancelled || !loadedYtKeyRef.current || !activeRef.current) return;
+            const cur = itemRef.current;
+            if (cur && cur.song.sourceType === 'youtube' && cur.song.youtubeId) {
+              onYtErrorRef.current(cur.song.id, cur.song.youtubeId, e.data);
+            }
           },
         },
       });
+
+      ytPlayerRef.current = player;
+      try {
+        const iframe = player.getIframe?.();
+        if (iframe) {
+          iframe.setAttribute(
+            'allow',
+            'autoplay; fullscreen; encrypted-media; picture-in-picture'
+          );
+        }
+      } catch {
+        // ignore
+      }
     };
 
-    void mountPlayer();
+    void initPersistentYouTubePlayer();
 
     return () => {
       cancelled = true;
+      clearWatchdogs();
+      ytReadyRef.current = false;
+      loadedYtKeyRef.current = '';
       if (ytPlayerRef.current) {
         try {
           ytPlayerRef.current.destroy();
@@ -160,27 +340,72 @@ export function VideoPlayer({
         ytPlayerRef.current = null;
       }
     };
-  }, [isYouTube, item.queueId, item.song.id, youtubeId]);
+  }, []);
 
-  // Sync play/pause & volume for YouTube
+  // Load or stop YouTube song whenever active song changes
+  useEffect(() => {
+    syncYouTubeSong();
+  }, [ytSongKey]);
+
+  // Sync play/pause, volume, mute & user audio-unlock state for YouTube
   useEffect(() => {
     const p = ytPlayerRef.current;
-    if (!isYouTube || !p) return;
+    if (!isYouTube || !p || !ytReadyRef.current || !loadedYtKeyRef.current) return;
     try {
       p.setVolume(volume);
-      if (muted) p.mute();
-      else p.unMute();
-      if (paused) p.pauseVideo();
-      else p.playVideo();
+      if (muted) {
+        p.mute();
+      } else if (audioUnlocked || !forcedAutoplayMuteRef.current) {
+        forcedAutoplayMuteRef.current = false;
+        p.unMute();
+      }
+      if (paused) {
+        clearWatchdogs();
+        p.pauseVideo();
+      } else {
+        p.playVideo();
+      }
     } catch {
-      // player may still be initializing
+      // player may still be transitioning
     }
-  }, [isYouTube, paused, volume, muted]);
+  }, [isYouTube, paused, volume, muted, audioUnlocked]);
 
-  // Sync play/pause & volume for Local HTML5 video
+  // Load or stop persistent Local HTML5 <video> whenever local song changes
   useEffect(() => {
     const v = localVideoRef.current;
-    if (isYouTube || !v) return;
+    if (!v) return;
+
+    if (!localSongKey || !localUrl) {
+      if (loadedLocalKeyRef.current) {
+        loadedLocalKeyRef.current = '';
+        v.pause();
+        v.removeAttribute('src');
+        v.load();
+      }
+      return;
+    }
+
+    if (loadedLocalKeyRef.current !== localSongKey) {
+      loadedLocalKeyRef.current = localSongKey;
+      endedQueueIdRef.current = '';
+      v.src = localUrl;
+      v.volume = Math.max(0, Math.min(1, volumeRef.current / 100));
+      v.muted = mutedRef.current;
+      v.load();
+      if (!pausedRef.current) {
+        v.play().catch(() => {
+          // Fallback muted start if user has not clicked unlock yet
+          v.muted = true;
+          v.play().catch(() => {});
+        });
+      }
+    }
+  }, [localSongKey, localUrl]);
+
+  // Sync play/pause, volume, mute & audio-unlock for persistent Local HTML5 <video>
+  useEffect(() => {
+    const v = localVideoRef.current;
+    if (!isLocal || !v || !loadedLocalKeyRef.current) return;
     v.volume = Math.max(0, Math.min(1, volume / 100));
     v.muted = muted;
     if (paused) {
@@ -188,42 +413,56 @@ export function VideoPlayer({
     } else {
       v.play().catch(() => {});
     }
-  }, [isYouTube, paused, volume, muted, localUrl]);
+  }, [isLocal, paused, volume, muted, audioUnlocked]);
 
   // Handle explicit Replay command
   useEffect(() => {
     if (playbackCommandSeq === lastSeqRef.current) return;
     lastSeqRef.current = playbackCommandSeq;
-    if (lastPlaybackCommand !== 'replay') return;
+    if (lastPlaybackCommand !== 'replay' || !active) return;
 
-    if (isYouTube && ytPlayerRef.current) {
+    endedQueueIdRef.current = '';
+    if (isYouTube && ytPlayerRef.current && ytReadyRef.current) {
       try {
         ytPlayerRef.current.seekTo(0, true);
         ytPlayerRef.current.playVideo();
       } catch {
         // ignore
       }
-    } else if (!isYouTube && localVideoRef.current) {
+    } else if (isLocal && localVideoRef.current) {
       localVideoRef.current.currentTime = 0;
       localVideoRef.current.play().catch(() => {});
     }
-  }, [playbackCommandSeq, lastPlaybackCommand, isYouTube]);
+  }, [playbackCommandSeq, lastPlaybackCommand, active, isYouTube, isLocal]);
 
   return (
-    <div className="fixed inset-0 bg-black overflow-hidden">
-      {isYouTube ? (
-        <div ref={ytContainerRef} className="w-full h-full pointer-events-none" />
-      ) : (
-        <video
-          key={item.queueId + localUrl}
-          ref={localVideoRef}
-          src={localUrl}
-          autoPlay
-          playsInline
-          onEnded={() => onEndedRef.current()}
-          className="w-full h-full object-contain bg-black"
-        />
-      )}
+    <div
+      aria-hidden={!active}
+      className={`fixed inset-0 bg-black overflow-hidden transition-opacity duration-200 ${
+        active && item ? 'opacity-100 z-0' : 'opacity-0 pointer-events-none -z-10'
+      }`}
+    >
+      <div
+        ref={ytContainerRef}
+        className={`w-full h-full pointer-events-none ${
+          isYouTube ? 'opacity-100' : 'opacity-0'
+        }`}
+      />
+      <video
+        ref={localVideoRef}
+        playsInline
+        onEnded={() => {
+          if (!isLocal) return;
+          const qId = itemRef.current?.queueId ?? '';
+          if (qId && endedQueueIdRef.current !== qId) {
+            endedQueueIdRef.current = qId;
+            onEndedRef.current();
+          }
+        }}
+        className={`fixed inset-0 w-full h-full object-contain bg-black pointer-events-none ${
+          isLocal ? 'opacity-100' : 'opacity-0'
+        }`}
+      />
     </div>
   );
 }

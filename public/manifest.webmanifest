@@ -1,0 +1,63 @@
+{
+  "id": "/",
+  "name": "Platinum Fam Videoke",
+  "short_name": "Videoke",
+  "description": "Classic 2000s Platinum Filipino Karaoke — TV Player, Host Control, Bluetooth & Phone Mic Scoring, and Digital Songbook.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone", "minimal-ui"],
+  "orientation": "any",
+  "background_color": "#060a14",
+  "theme_color": "#060a14",
+  "categories": ["music", "entertainment"],
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "TV Karaoke Screen",
+      "short_name": "TV Screen",
+      "description": "Launch the fullscreen TV karaoke video player & OSD",
+      "url": "/tv",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Phone Songbook & Keypad",
+      "short_name": "Songbook",
+      "description": "Browse the songbook and punch 5-digit song numbers",
+      "url": "/remote",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Host Control Dashboard",
+      "short_name": "Host Control",
+      "description": "Manage playback, queue, microphones, and soundboard SFX",
+      "url": "/host",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ]
+}

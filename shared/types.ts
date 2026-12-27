@@ -39,7 +39,13 @@ export interface QueueItem {
   reservedBySessionId?: string | null;
 }
 
-export type MicMode = 'off' | 'tv_mic' | 'phone_score' | 'phone_amp';
+export type MicMode = 'off' | 'tv_mic' | 'bt_speaker_mic' | 'phone_score' | 'phone_amp';
+
+export interface AudioInputDeviceInfo {
+  deviceId: string;
+  label: string;
+  isBluetooth: boolean;
+}
 
 export type ScoreTier = 'superstar' | 'great' | 'good' | 'try_again';
 
@@ -168,6 +174,11 @@ export interface KaraokeState {
   webrtcLink: WebRtcLinkState | null; // Live TV WebRTC wireless speaker connection & latency
   armedMicSessions: string[]; // Session IDs of phones with microphone permission armed
   micLive: VocalTelemetry | null;
+  tvMicDevices?: AudioInputDeviceInfo[]; // Connected PC / Bluetooth mic inputs discovered on /tv
+  selectedTvMicId?: string; // Active PC / Bluetooth mic deviceId ('' = auto)
+  tvMicGain?: number; // 50-300% input pre-amp boost for PC / Bluetooth speaker-mics
+  btLatencyMs?: number; // 0-400ms Bluetooth speaker/mic wireless sync offset
+  tvMicTesting?: boolean; // True when live mic check is active during idle standby
   selectedHostIp: string;
   availableIps: NetworkInterfaceInfo[];
   serverPort: number;

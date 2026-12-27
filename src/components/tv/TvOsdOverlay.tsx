@@ -1,4 +1,4 @@
-import { Mic, MicOff, Pause, Radio, Smartphone, Sparkles } from 'lucide-react';
+import { Bluetooth, Mic, MicOff, Pause, Radio, Smartphone, Sparkles } from 'lucide-react';
 import type { KaraokeState, TvToast, VocalTelemetry } from '../../../shared/types';
 import { QrCodeImg } from '../QrCodeImg';
 
@@ -98,6 +98,8 @@ export function TvOsdOverlay({
                         ) : (
                           <Smartphone className="w-3.5 h-3.5 text-cyan-300" />
                         )
+                      ) : state.micMode === 'bt_speaker_mic' ? (
+                        <Bluetooth className="w-3.5 h-3.5 text-blue-300" />
                       ) : (
                         <Mic className="w-3.5 h-3.5 text-lime-300" />
                       )}
@@ -110,7 +112,9 @@ export function TvOsdOverlay({
                                 ? `PHONE LIVE MIC • ${state.webrtcLink.rttMs}ms`
                                 : 'PHONE LIVE MIC'
                               : 'PHONE MIC'
-                            : 'TV MIC'}
+                            : state.micMode === 'bt_speaker_mic'
+                              ? 'BT SPEAKER MIC'
+                              : 'TV MIC'}
                       </span>
                       {!(liveMic.muted || state.phoneMicMuted) && (
                         <span className="w-16 h-2 rounded-full bg-slate-800/90 overflow-hidden inline-flex">
@@ -149,7 +153,9 @@ export function TvOsdOverlay({
                       ? !state.currentItem?.reservedBySessionId || state.micClaimOpen
                         ? 'OPEN PHONE MIC — TAP "USE MY PHONE MIC" ON ANY PHONE'
                         : 'WAITING FOR SINGER PHONE MIC — CLASSIC FALLBACK READY'
-                      : 'NO TV MIC DETECTED — CLASSIC SCORE FALLBACK'}
+                      : state.micMode === 'bt_speaker_mic'
+                        ? 'NO BT SPEAKER MIC DETECTED — CHECK PC BLUETOOTH INPUT OR PRESS [H]'
+                        : 'NO TV MIC DETECTED — CLASSIC SCORE FALLBACK'}
                   </span>
                 )}
               </div>

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Disc3, Smartphone, Tv, Wifi, WifiOff } from 'lucide-react';
+import { InstallAppButton } from '../components/InstallAppButton';
 import { useKaraokeSocket } from '../lib/socket';
 import { PlaybackPanel } from '../components/host/PlaybackPanel';
 import { QueuePanel } from '../components/host/QueuePanel';
@@ -118,7 +119,8 @@ export function HostPage() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <InstallAppButton variant="header" httpsPort={state.httpsPort ?? 3457} />
             <a
               href={tvHref}
               target="_blank"

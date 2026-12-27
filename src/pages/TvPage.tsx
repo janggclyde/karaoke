@@ -112,26 +112,88 @@ export function TvPage() {
     };
   }, [cloudMode, socket]);
 
-  // Manage real-time vocal pitch & spectral analysis lifecycle per song & MicMode
+  // Publish connected PC / Bluetooth microphone inputs to Host & auto-refresh on Bluetooth hot-plug
+  useEffect(() => {
+    let active = true;
+    const syncDevices = async () => {
+      const devices = await vocalAnalyzer.listDevices();
+      if (!active) return;
+      socket.emit('tv:mic-devices', {
+        devices,
+        selectedDeviceId: vocalAnalyzer.getSelectedDeviceId(),
+      });
+    };
+    void syncDevices();
+    const unsubDevices = vocalAnalyzer.onDevicesChanged((devices) => {
+      if (!active) return;
+      socket.emit('tv:mic-devices', {
+        devices,
+        selectedDeviceId: vocalAnalyzer.getSelectedDeviceId(),
+      });
+    });
+    return () => {
+      active = false;
+      unsubDevices();
+    };
+  }, [socket, connected]);
+
+  // Keep vocalAnalyzer device selection, pre-amp gain boost & Bluetooth latency synced with Host state
+  useEffect(() => {
+    if (!state) return;
+    if (
+      typeof state.selectedTvMicId === 'string' &&
+      state.selectedTvMicId !== vocalAnalyzer.getSelectedDeviceId()
+    ) {
+      void vocalAnalyzer.selectDevice(state.selectedTvMicId);
+    }
+    if (
+      typeof state.tvMicGain === 'number' &&
+      state.tvMicGain !== vocalAnalyzer.getInputGainPercent()
+    ) {
+      vocalAnalyzer.setInputGainPercent(state.tvMicGain);
+    }
+    if (
+      typeof state.btLatencyMs === 'number' &&
+      state.btLatencyMs !== vocalAnalyzer.getBtLatencyMs()
+    ) {
+      vocalAnalyzer.setBtLatencyMs(state.btLatencyMs);
+    }
+  }, [state?.selectedTvMicId, state?.tvMicGain, state?.btLatencyMs]);
+
+  // Manage real-time vocal pitch & spectral analysis lifecycle per song & MicMode (including Bluetooth Speaker + Mic & Idle Mic Test)
   useEffect(() => {
     if (!state) return;
     const activeSongPhase =
       state.phase === 'intro' || state.phase === 'playing' || state.phase === 'paused';
     const hasPhoneOwner = Boolean(state.currentItem?.reservedBySessionId);
+    const isPcOrBtMicMode =
+      state.micMode === 'tv_mic' || state.micMode === 'bt_speaker_mic';
+    const isIdleMicTest =
+      state.phase === 'idle' && Boolean(state.tvMicTesting) && isPcOrBtMicMode;
 
-    // Use local TV/PC hardware mic ONLY in 'tv_mic' mode, OR as fallback when a song has no phone session owner
+    // Use local TV/PC/Bluetooth hardware mic in 'tv_mic' or 'bt_speaker_mic' mode, during live Mic Test,
+    // OR as fallback when a song has no phone session owner
     const shouldUseLocalTvMic =
-      activeSongPhase &&
-      Boolean(state.currentItem) &&
-      (state.micMode === 'tv_mic' ||
-        ((state.micMode === 'phone_score' || state.micMode === 'phone_amp') && !hasPhoneOwner));
+      isIdleMicTest ||
+      (activeSongPhase &&
+        Boolean(state.currentItem) &&
+        (isPcOrBtMicMode ||
+          ((state.micMode === 'phone_score' || state.micMode === 'phone_amp') &&
+            !hasPhoneOwner)));
 
-    if (shouldUseLocalTvMic && state.currentItem) {
+    const targetProfile =
+      state.micMode === 'bt_speaker_mic' ? 'bt_speaker_mic' : 'tv_mic';
+
+    if (shouldUseLocalTvMic) {
+      const targetQueueId =
+        activeSongPhase && state.currentItem ? state.currentItem.queueId : '__mic_test__';
       lastMicWireAtRef.current = 0;
       void vocalAnalyzer.startForSong(
-        state.currentItem.queueId,
+        targetQueueId,
         state.phase === 'paused',
-        'tv'
+        'tv',
+        undefined,
+        targetProfile
       );
       vocalAnalyzer.setPaused(state.phase === 'paused');
     } else {
@@ -158,6 +220,7 @@ export function TvPage() {
     socket,
     state?.micMode,
     state?.phase,
+    state?.tvMicTesting,
     state?.currentItem?.queueId,
     state?.currentItem?.reservedBySessionId,
   ]);
@@ -181,22 +244,43 @@ export function TvPage() {
     audioUnlocked,
   ]);
 
-  // Force WebRTC / TV mic re-handshake whenever Host clicks Re-Sync Mic
+  // Force WebRTC / TV / Bluetooth mic re-handshake & device scan whenever Host clicks Re-Sync Mic
   useEffect(() => {
     if (!state) return;
     if (state.micResyncSeq !== lastMicResyncSeqRef.current) {
       lastMicResyncSeqRef.current = state.micResyncSeq;
+      void vocalAnalyzer.listDevices().then((devices) => {
+        socket.emit('tv:mic-devices', {
+          devices,
+          selectedDeviceId: vocalAnalyzer.getSelectedDeviceId(),
+        });
+      });
       if (state.micMode === 'phone_amp' && state.currentItem) {
         rtcReceiverRef.current?.requestResync(socket);
-      } else if (state.micMode === 'tv_mic' && state.currentItem) {
+      } else if (
+        (state.micMode === 'tv_mic' || state.micMode === 'bt_speaker_mic') &&
+        (state.currentItem || state.tvMicTesting)
+      ) {
+        const qId = state.currentItem ? state.currentItem.queueId : '__mic_test__';
+        const prof = state.micMode === 'bt_speaker_mic' ? 'bt_speaker_mic' : 'tv_mic';
+        vocalAnalyzer.release();
         void vocalAnalyzer.startForSong(
-          state.currentItem.queueId,
+          qId,
           state.phase === 'paused',
-          'tv'
+          'tv',
+          undefined,
+          prof
         );
       }
     }
-  }, [socket, state?.micResyncSeq, state?.micMode, state?.currentItem, state?.phase]);
+  }, [
+    socket,
+    state?.micResyncSeq,
+    state?.micMode,
+    state?.currentItem,
+    state?.phase,
+    state?.tvMicTesting,
+  ]);
 
   // Reset vocal analyzer accumulators cleanly whenever Host/TV replays the current song
   useEffect(() => {
@@ -373,22 +457,27 @@ export function TvPage() {
 
   return (
     <div className="fixed inset-0 bg-black overflow-hidden">
+      {/* Persistent Fullscreen-Safe Video Player (never unmounted between songs so fullscreen autoplay never breaks) */}
+      <VideoPlayer
+        item={state.currentItem}
+        active={
+          (state.phase === 'intro' ||
+            state.phase === 'playing' ||
+            state.phase === 'paused') &&
+          Boolean(state.currentItem)
+        }
+        audioUnlocked={audioUnlocked}
+        paused={state.phase === 'paused'}
+        volume={state.volume}
+        muted={state.muted}
+        playbackCommandSeq={state.playbackCommandSeq}
+        lastPlaybackCommand={state.lastPlaybackCommand}
+        onEnded={handleSongEnded}
+        onYouTubeError={handleYouTubeError}
+      />
+
       {/* Main Phase Renderer */}
       {state.phase === 'idle' && <TvIdleScreen state={state} roomCode={cloudMode ? roomCode : undefined} />}
-
-      {(state.phase === 'intro' || state.phase === 'playing' || state.phase === 'paused') &&
-        state.currentItem && (
-          <VideoPlayer
-            item={state.currentItem}
-            paused={state.phase === 'paused'}
-            volume={state.volume}
-            muted={state.muted}
-            playbackCommandSeq={state.playbackCommandSeq}
-            lastPlaybackCommand={state.lastPlaybackCommand}
-            onEnded={handleSongEnded}
-            onYouTubeError={handleYouTubeError}
-          />
-        )}
 
       {state.phase === 'scoring' && state.lastScore && (
         <TvScoreScreen result={state.lastScore} nextItem={state.queue[0] ?? null} />

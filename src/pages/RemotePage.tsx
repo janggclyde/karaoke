@@ -229,13 +229,15 @@ export function RemotePage() {
       return;
     }
 
+    const phoneProfile = state?.micMode === 'phone_amp' ? 'phone_amp' : 'phone_score';
     lastMicWireAtRef.current = 0;
     void vocalAnalyzer
       .startForSong(
         activeQueueId,
         isPausedRef.current,
         'phone',
-        sessionIdRef.current
+        sessionIdRef.current,
+        phoneProfile
       )
       .then((ok) => {
         if (cancelled) return;
@@ -437,7 +439,8 @@ export function RemotePage() {
             state!.currentItem!.queueId,
             state?.phase === 'paused',
             'phone',
-            sessionIdRef.current
+            sessionIdRef.current,
+            state?.micMode === 'phone_amp' ? 'phone_amp' : 'phone_score'
           )
           .then((ok) => {
             if (ok) {

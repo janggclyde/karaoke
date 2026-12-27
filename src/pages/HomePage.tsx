@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
 import { Disc3, SlidersHorizontal, Smartphone, Tv } from 'lucide-react';
+import { InstallAppButton } from '../components/InstallAppButton';
 import { QrCodeImg } from '../components/QrCodeImg';
 import { useKaraokeSocket } from '../lib/socket';
 
@@ -42,6 +43,9 @@ export function HomePage() {
             <span className="text-lime-300 font-bold">{totalLabel} songs</span> ready{' '}
             {cloudMode ? `in Cloud Room ${roomCode}` : 'on your home Wi-Fi'}
           </p>
+          <div className="pt-2">
+            <InstallAppButton variant="hero" httpsPort={state?.httpsPort ?? 3457} />
+          </div>
         </div>
 
         {cloudMode && !hasSupabase && (

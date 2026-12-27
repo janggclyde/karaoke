@@ -400,7 +400,9 @@ export class TvWebRtcMicReceiver {
     }
 
     if (this.masterGain && this.ctx) {
-      const targetGain = this.muted ? 0 : Math.max(0, Math.min(1.6, this.micVolume / 100));
+      // Scale vocal mix cleanly below 0 dBFS headroom so loud chorus belts NEVER trigger
+      // OS shared-mode master limiter ducking of the YouTube music backing track!
+      const targetGain = this.muted ? 0 : Math.max(0, Math.min(1.15, (this.micVolume / 100) * 0.78));
       this.masterGain.gain.setTargetAtTime(targetGain, this.ctx.currentTime, 0.018);
     }
     if (this.echoWetGain && this.ctx) {
@@ -586,7 +588,7 @@ export class TvWebRtcMicReceiver {
       window.AudioContext ||
       (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!this.ctx) {
-      this.ctx = new AudioCtx({ latencyHint: 'interactive', sampleRate: 48000 });
+      this.ctx = new AudioCtx({ latencyHint: 'interactive' });
     }
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume().catch(() => {});
@@ -645,7 +647,19 @@ export class TvWebRtcMicReceiver {
     echoWet.gain.value = this.micEcho ? 0.34 : 0;
 
     const master = ctx.createGain();
-    master.gain.value = this.muted ? 0 : Math.max(0, Math.min(1.6, this.micVolume / 100));
+    master.gain.value = this.muted
+      ? 0
+      : Math.max(0, Math.min(1.15, (this.micVolume / 100) * 0.78));
+
+    // 6. Post-Master Brickwall Vocal Limiter (-4.5 dBFS ceiling)
+    // Guarantees loud vocal + echo peaks NEVER exceed 0 dBFS into Windows/TV OS mixer,
+    // preventing OS-level system limiter ducking from lowering the karaoke music volume!
+    const brickwallLimiter = ctx.createDynamicsCompressor();
+    brickwallLimiter.threshold.value = -4.5;
+    brickwallLimiter.knee.value = 3;
+    brickwallLimiter.ratio.value = 20;
+    brickwallLimiter.attack.value = 0.001;
+    brickwallLimiter.release.value = 0.085;
 
     source.connect(hp);
     hp.connect(presence);
@@ -663,7 +677,8 @@ export class TvWebRtcMicReceiver {
     echoFilter.connect(echoWet);
     echoWet.connect(master);
 
-    master.connect(ctx.destination);
+    master.connect(brickwallLimiter);
+    brickwallLimiter.connect(ctx.destination);
 
     this.sourceNode = source;
     this.echoWetGain = echoWet;

@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { BookOpen, Disc, ListMusic, Mic, MicOff, Search, User, X } from 'lucide-react';
 import type { Song } from '../../../shared/types';
+import { InstallAppButton } from '../InstallAppButton';
 
 interface SongbookListProps {
   songs: Song[];
@@ -162,6 +163,9 @@ export function SongbookList({
           <User className="w-3.5 h-3.5 text-yellow-300 shrink-0" />
           {singerName.trim() ? <span className="truncate">{singerName.trim()}</span> : null}
         </button>
+
+        {/* Compact 1-Tap Web App Download Button (hidden automatically once installed) */}
+        <InstallAppButton variant="icon" />
       </div>
 
       {/* Strict Read-Only Virtualized Songbook Binder List */}

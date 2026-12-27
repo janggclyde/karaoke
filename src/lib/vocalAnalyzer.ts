@@ -11,10 +11,22 @@ const MINOR_PROFILE = [6.33, 2.68, 3.52, 5.38, 2.6, 3.53, 2.54, 4.75, 3.98, 2.69
 const FRAME_SIZE = 2048;
 const POLL_INTERVAL_MS = 55; // ~18 Hz DSP frame rate
 const MIC_DEVICE_STORAGE_KEY = 'videoke_mic_device_id';
+const MIC_GAIN_STORAGE_KEY = 'videoke_tv_mic_gain';
+const BT_LATENCY_STORAGE_KEY = 'videoke_bt_latency_ms';
+
+const BT_LABEL_REGEX =
+  /\b(bluetooth|hands-free|handsfree|headset|ag audio|bth|a2dp|hfp|le audio|partybox|jbl|konzert|platinum|micromatic|astron|sony|srs|ult|bose|soundcore|anker|marshall|harman|edifier|wireless|bt[-_\s])/i;
+
+export type VocalCaptureProfile = 'tv_mic' | 'bt_speaker_mic' | 'phone_score' | 'phone_amp';
 
 export interface AudioInputDevice {
   deviceId: string;
   label: string;
+  isBluetooth: boolean;
+}
+
+export function isBluetoothAudioLabel(label: string): boolean {
+  return BT_LABEL_REGEX.test(label);
 }
 
 function median(values: number[]): number {
@@ -96,6 +108,7 @@ export class RealtimeVocalAnalyzer {
   private ctx: AudioContext | null = null;
   private stream: MediaStream | null = null;
   private sourceNode: MediaStreamAudioSourceNode | null = null;
+  private preAmpGainNode: GainNode | null = null;
   private hpFilter: BiquadFilterNode | null = null;
   private presenceFilter: BiquadFilterNode | null = null;
   private lpFilter: BiquadFilterNode | null = null;
@@ -103,6 +116,8 @@ export class RealtimeVocalAnalyzer {
   private detector: PitchDetector<Float32Array> = PitchDetector.forFloat32Array(FRAME_SIZE);
   private frameBuffer = new Float32Array(FRAME_SIZE);
   private pollTimer: number | null = null;
+  private trackEndedCleanup: (() => void) | null = null;
+  private reconnectTimer: number | null = null;
 
   private activeQueueId = '';
   private paused = false;
@@ -110,9 +125,15 @@ export class RealtimeVocalAnalyzer {
   private micConnected = false;
   private hasPermission = false;
   private sourceKind: 'tv' | 'phone' = 'tv';
+  private captureProfile: VocalCaptureProfile = 'tv_mic';
   private sessionId: string | undefined = undefined;
   private permissionError: string | null = null;
   private selectedDeviceId: string = localStorage.getItem(MIC_DEVICE_STORAGE_KEY) ?? '';
+  private activeResolvedDeviceId = '';
+  private inputGainPercent: number = Number(localStorage.getItem(MIC_GAIN_STORAGE_KEY) ?? 140);
+  private btLatencyMs: number = Number(localStorage.getItem(BT_LATENCY_STORAGE_KEY) ?? 140);
+  private btLatencyRemainingSec = 0;
+  private unvoicedGraceSec = 0;
 
   // Live instantaneous state
   private liveLevel = 0;
@@ -142,10 +163,50 @@ export class RealtimeVocalAnalyzer {
   private pitchClassHist = new Float64Array(12);
 
   private listeners = new Set<(telemetry: VocalTelemetry) => void>();
+  private deviceListeners = new Set<(devices: AudioInputDevice[]) => void>();
+  private boundDeviceChange: (() => void) | null = null;
 
   constructor() {
-    this.detector.clarityThreshold = 0.72;
-    this.detector.minVolumeDecibels = -46;
+    this.detector.clarityThreshold = 0.68;
+    this.detector.minVolumeDecibels = -48;
+    if (typeof navigator !== 'undefined' && navigator.mediaDevices?.addEventListener) {
+      this.boundDeviceChange = () => {
+        void this.handleHardwareDeviceChange();
+      };
+      navigator.mediaDevices.addEventListener('devicechange', this.boundDeviceChange);
+    }
+  }
+
+  onDevicesChanged(fn: (devices: AudioInputDevice[]) => void): () => void {
+    this.deviceListeners.add(fn);
+    return () => {
+      this.deviceListeners.delete(fn);
+    };
+  }
+
+  private async handleHardwareDeviceChange(): Promise<void> {
+    const devices = await this.listDevices();
+    for (const fn of this.deviceListeners) {
+      fn(devices);
+    }
+    // If running in Bluetooth Speaker + Mic mode without a manually locked device (or if the newly plugged device is Bluetooth), sync immediately!
+    if (this.stream && this.sourceKind === 'tv') {
+      const hasCurrent =
+        !this.activeResolvedDeviceId ||
+        devices.some((d) => d.deviceId === this.activeResolvedDeviceId);
+      const btCandidate = devices.find((d) => d.isBluetooth);
+      const shouldAutoSwitchToBt =
+        this.captureProfile === 'bt_speaker_mic' &&
+        !this.selectedDeviceId &&
+        btCandidate &&
+        btCandidate.deviceId !== this.activeResolvedDeviceId;
+
+      if (!hasCurrent || shouldAutoSwitchToBt) {
+        this.stopStreamOnly();
+        await this.ensureStream();
+        this.emitSnapshot();
+      }
+    }
   }
 
   subscribe(fn: (telemetry: VocalTelemetry) => void): () => void {
@@ -157,6 +218,39 @@ export class RealtimeVocalAnalyzer {
 
   getSelectedDeviceId(): string {
     return this.selectedDeviceId;
+  }
+
+  getInputGainPercent(): number {
+    return this.inputGainPercent;
+  }
+
+  setInputGainPercent(gainPercent: number): void {
+    const clamped = Math.max(50, Math.min(300, Math.round(gainPercent)));
+    this.inputGainPercent = clamped;
+    localStorage.setItem(MIC_GAIN_STORAGE_KEY, String(clamped));
+    if (this.preAmpGainNode && this.ctx) {
+      const effectiveGain = this.computeEffectivePreAmpGain();
+      this.preAmpGainNode.gain.setTargetAtTime(effectiveGain, this.ctx.currentTime, 0.02);
+    }
+  }
+
+  getBtLatencyMs(): number {
+    return this.btLatencyMs;
+  }
+
+  setBtLatencyMs(ms: number): void {
+    const clamped = Math.max(0, Math.min(400, Math.round(ms)));
+    this.btLatencyMs = clamped;
+    localStorage.setItem(BT_LATENCY_STORAGE_KEY, String(clamped));
+  }
+
+  private computeEffectivePreAmpGain(): number {
+    if (this.sourceKind === 'phone') return 1.0;
+    const base = this.inputGainPercent / 100;
+    // Bluetooth Hands-Free / speaker-mic inputs typically arrive -6 to -12 dB quieter
+    return this.captureProfile === 'bt_speaker_mic'
+      ? Math.max(0.5, Math.min(3.6, base * 1.15))
+      : Math.max(0.5, Math.min(3.0, base));
   }
 
   getPermissionError(): string | null {
@@ -191,12 +285,10 @@ export class RealtimeVocalAnalyzer {
       return false;
     }
     try {
+      // Disable echoCancellation / noiseSuppression / autoGainControl so browser & Windows
+      // NEVER enter "Communications" call-ducking mode or switch Bluetooth A2DP stereo out!
       const tempStream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
+        audio: this.buildCaptureConstraints('phone_score', ''),
       });
       tempStream.getTracks().forEach((t) => t.stop());
       this.hasPermission = true;
@@ -209,31 +301,78 @@ export class RealtimeVocalAnalyzer {
     }
   }
 
+  private buildCaptureConstraints(
+    profile: VocalCaptureProfile,
+    targetDeviceId: string
+  ): MediaTrackConstraints {
+    // CRITICAL FIX FOR MUSIC VOLUME DUCKING:
+    // Enabling echoCancellation / autoGainControl on TV/PC/Bluetooth mics causes Chromium & Windows
+    // WASAPI to treat the browser as a voice call ("Communications" stream), which ducks music
+    // volume whenever loud mic input occurs and cancels vocals that blend with speaker music!
+    // Only enable echoCancellation on the singer's phone during live TV speaker amplification (`phone_amp`).
+    const usePhoneLiveFeedbackGuard = profile === 'phone_amp';
+
+    const constraints: Record<string, unknown> = {
+      echoCancellation: usePhoneLiveFeedbackGuard,
+      noiseSuppression: usePhoneLiveFeedbackGuard,
+      autoGainControl: false,
+      // Chromium WebRTC APM overrides to prevent OS communications ducking & double-talk suppression
+      googEchoCancellation: usePhoneLiveFeedbackGuard,
+      googEchoCancellation2: usePhoneLiveFeedbackGuard,
+      googAutoGainControl: false,
+      googAutoGainControl2: false,
+      googNoiseSuppression: usePhoneLiveFeedbackGuard,
+      googNoiseSuppression2: usePhoneLiveFeedbackGuard,
+      googHighpassFilter: false,
+      googTypingNoiseDetection: false,
+      googAudioMirroring: false,
+    };
+
+    // Do NOT force 48kHz or mono constraints on Bluetooth speaker-mics (which often negotiate 16kHz mSBC or 44.1kHz stereo)
+    if (profile !== 'bt_speaker_mic') {
+      constraints.channelCount = { ideal: 1 };
+    }
+    if (targetDeviceId) {
+      constraints.deviceId = { exact: targetDeviceId };
+    }
+
+    return constraints as MediaTrackConstraints;
+  }
+
   async listDevices(): Promise<AudioInputDevice[]> {
     if (!navigator.mediaDevices?.enumerateDevices) return [];
     try {
       const all = await navigator.mediaDevices.enumerateDevices();
-      return all
+      const inputs = all
         .filter((d) => d.kind === 'audioinput')
-        .map((d, idx) => ({
-          deviceId: d.deviceId,
-          label: d.label || `Microphone ${idx + 1}`,
-        }));
+        .map((d, idx) => {
+          const label = d.label || `Microphone ${idx + 1}`;
+          return {
+            deviceId: d.deviceId,
+            label,
+            isBluetooth: isBluetoothAudioLabel(label),
+          };
+        });
+      // Sort Bluetooth audio inputs first when names are available so BT speaker-mics stand out
+      return inputs.sort((a, b) => Number(b.isBluetooth) - Number(a.isBluetooth));
     } catch {
       return [];
     }
   }
 
   async selectDevice(deviceId: string): Promise<boolean> {
+    const changed = this.selectedDeviceId !== deviceId;
     this.selectedDeviceId = deviceId;
     if (deviceId) {
       localStorage.setItem(MIC_DEVICE_STORAGE_KEY, deviceId);
     } else {
       localStorage.removeItem(MIC_DEVICE_STORAGE_KEY);
     }
-    if (this.stream) {
+    if (this.stream && changed) {
       this.stopStreamOnly();
-      return this.ensureStream();
+      const ok = await this.ensureStream();
+      this.emitSnapshot();
+      return ok;
     }
     return true;
   }
@@ -246,14 +385,33 @@ export class RealtimeVocalAnalyzer {
     queueId: string,
     isPaused: boolean,
     source: 'tv' | 'phone' = 'tv',
-    sessionId?: string
+    sessionId?: string,
+    profile?: VocalCaptureProfile
   ): Promise<boolean> {
+    const nextProfile: VocalCaptureProfile =
+      profile ?? (source === 'phone' ? 'phone_score' : 'tv_mic');
+    const profileChanged = this.captureProfile !== nextProfile;
     this.sourceKind = source;
+    this.captureProfile = nextProfile;
     this.sessionId = sessionId;
+
+    // Tune Pitchy MPM detector thresholds for Bluetooth speaker-mic echo & music bleed
+    if (nextProfile === 'bt_speaker_mic') {
+      this.detector.clarityThreshold = 0.52;
+      this.detector.minVolumeDecibels = -52;
+    } else {
+      this.detector.clarityThreshold = 0.68;
+      this.detector.minVolumeDecibels = -48;
+    }
+
     if (this.activeQueueId !== queueId) {
       this.resetSongAccumulators(queueId);
     }
     this.paused = isPaused;
+
+    if (profileChanged && this.stream) {
+      this.stopStreamOnly();
+    }
 
     const ok = await this.ensureStream();
     if (ok) {
@@ -263,6 +421,10 @@ export class RealtimeVocalAnalyzer {
         this.lastTickAt = performance.now();
         this.pollTimer = window.setInterval(() => this.processFrame(), POLL_INTERVAL_MS);
       }
+      // Refresh device labels now that permission is active
+      void this.listDevices().then((devices) => {
+        for (const fn of this.deviceListeners) fn(devices);
+      });
     }
     this.emitSnapshot();
     return ok;
@@ -334,15 +496,35 @@ export class RealtimeVocalAnalyzer {
     this.liveNote = null;
     this.liveClarity = 0;
     this.liveInTune = false;
+    this.unvoicedGraceSec = 0;
+    this.btLatencyRemainingSec =
+      this.captureProfile === 'bt_speaker_mic' ? this.btLatencyMs / 1000 : 0;
+  }
+
+  private async resolvePreferredDeviceId(): Promise<string> {
+    if (this.sourceKind === 'phone') return '';
+    if (this.selectedDeviceId) return this.selectedDeviceId;
+    if (this.captureProfile === 'bt_speaker_mic') {
+      const devices = await this.listDevices();
+      const bt = devices.find(
+        (d) => d.isBluetooth && d.deviceId && d.deviceId !== 'communications'
+      );
+      if (bt) return bt.deviceId;
+    }
+    return '';
   }
 
   private async ensureStream(): Promise<boolean> {
     if (this.stream && this.analyser && this.ctx) {
-      if (this.ctx.state === 'suspended') {
-        await this.ctx.resume().catch(() => {});
+      const liveTrack = this.stream.getAudioTracks().some((t) => t.readyState === 'live');
+      if (liveTrack) {
+        if (this.ctx.state === 'suspended') {
+          await this.ctx.resume().catch(() => {});
+        }
+        this.micConnected = true;
+        return true;
       }
-      this.micConnected = true;
-      return true;
+      this.stopStreamOnly();
     }
 
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -356,56 +538,130 @@ export class RealtimeVocalAnalyzer {
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!this.ctx) {
-        this.ctx = new AudioCtx({ latencyHint: 'interactive', sampleRate: 48000 });
+        // Use native hardware sampleRate instead of forcing 48000 so Bluetooth endpoints never glitch or re-route
+        this.ctx = new AudioCtx({ latencyHint: 'interactive' });
       }
       if (this.ctx.state === 'suspended') {
         await this.ctx.resume().catch(() => {});
       }
 
-      const audioConstraints: MediaTrackConstraints & { latency?: number } = {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-        channelCount: 1,
-        sampleRate: { ideal: 48000 },
-        latency: 0.01,
-      };
-      if (this.selectedDeviceId) {
-        audioConstraints.deviceId = { ideal: this.selectedDeviceId };
+      const preferredDeviceId = await this.resolvePreferredDeviceId();
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: this.buildCaptureConstraints(this.captureProfile, preferredDeviceId),
+        });
+      } catch (firstErr) {
+        // Fallback cleanly to default input if a saved Bluetooth deviceId changed after re-pairing
+        if (preferredDeviceId) {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: this.buildCaptureConstraints(this.captureProfile, ''),
+          });
+        } else {
+          throw firstErr;
+        }
       }
 
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
-      const source = this.ctx.createMediaStreamSource(stream);
+      // If we unlocked permission for the first time in bt_speaker_mic mode without device labels earlier,
+      // check if a dedicated Bluetooth input is now visible and switch to it automatically!
+      const firstTrack = stream.getAudioTracks()[0];
+      const currentSettingsId = firstTrack?.getSettings?.().deviceId ?? '';
+      if (
+        this.captureProfile === 'bt_speaker_mic' &&
+        !this.selectedDeviceId &&
+        firstTrack &&
+        !isBluetoothAudioLabel(firstTrack.label || '')
+      ) {
+        const devices = await this.listDevices();
+        const btDevice = devices.find(
+          (d) =>
+            d.isBluetooth &&
+            d.deviceId &&
+            d.deviceId !== 'communications' &&
+            d.deviceId !== currentSettingsId
+        );
+        if (btDevice) {
+          try {
+            const btStream = await navigator.mediaDevices.getUserMedia({
+              audio: this.buildCaptureConstraints(this.captureProfile, btDevice.deviceId),
+            });
+            stream.getTracks().forEach((t) => t.stop());
+            stream = btStream;
+          } catch {
+            // keep working default stream
+          }
+        }
+      }
 
-      // Vocal Band-Pass Filter Chain (85 Hz - 3800 Hz + vocal presence boost)
-      // Isolates human singing fundamentals & harmonics while rejecting rumble/hiss.
+      const activeTrack = stream.getAudioTracks()[0];
+      this.activeResolvedDeviceId = activeTrack?.getSettings?.().deviceId ?? preferredDeviceId;
+
+      // Mark non-amplified capture tracks as 'music' so Chromium never activates speech/call ducking
+      if (activeTrack && 'contentHint' in activeTrack) {
+        try {
+          activeTrack.contentHint =
+            this.captureProfile === 'phone_amp' ? 'speech' : 'music';
+        } catch {
+          // ignore
+        }
+      }
+
+      // Self-heal if Bluetooth speaker-mic renegotiates or reconnects mid-song
+      if (activeTrack) {
+        const onEnded = () => {
+          if (!this.activeQueueId) return;
+          this.stopStreamOnly();
+          if (this.reconnectTimer !== null) clearTimeout(this.reconnectTimer);
+          this.reconnectTimer = window.setTimeout(() => {
+            this.reconnectTimer = null;
+            if (this.activeQueueId) {
+              void this.ensureStream().then(() => this.emitSnapshot());
+            }
+          }, 650);
+        };
+        activeTrack.addEventListener('ended', onEnded);
+        this.trackEndedCleanup = () => activeTrack.removeEventListener('ended', onEnded);
+      }
+
+      const source = this.ctx.createMediaStreamSource(stream);
+      const isBtSpeakerMic = this.captureProfile === 'bt_speaker_mic';
+
+      // Programmable Pre-Amp Input Boost (lifts quiet Bluetooth HFP / speaker-mic inputs cleanly)
+      const preAmp = this.ctx.createGain();
+      preAmp.gain.value = this.computeEffectivePreAmpGain();
+
+      // Vocal Band-Pass Filter Chain:
+      // - In bt_speaker_mic mode, cuts speaker woofer bass bleed below 115 Hz, boosts human vocal
+      //   formants (+3.8 dB @ 1650 Hz) over backing track bleed, and rolls off above 3400 Hz.
       const hp = this.ctx.createBiquadFilter();
       hp.type = 'highpass';
-      hp.frequency.value = 85;
-      hp.Q.value = 0.707;
+      hp.frequency.value = isBtSpeakerMic ? 115 : 85;
+      hp.Q.value = isBtSpeakerMic ? 0.75 : 0.707;
 
       const presence = this.ctx.createBiquadFilter();
       presence.type = 'peaking';
-      presence.frequency.value = 1800;
-      presence.Q.value = 1.0;
-      presence.gain.value = 2.5;
+      presence.frequency.value = isBtSpeakerMic ? 1650 : 1800;
+      presence.Q.value = isBtSpeakerMic ? 0.95 : 1.0;
+      presence.gain.value = isBtSpeakerMic ? 3.8 : 2.5;
 
       const lp = this.ctx.createBiquadFilter();
       lp.type = 'lowpass';
-      lp.frequency.value = 3800;
+      lp.frequency.value = isBtSpeakerMic ? 3400 : 3800;
       lp.Q.value = 0.707;
 
       const analyser = this.ctx.createAnalyser();
       analyser.fftSize = FRAME_SIZE;
       analyser.smoothingTimeConstant = 0.2;
 
-      source.connect(hp);
+      source.connect(preAmp);
+      preAmp.connect(hp);
       hp.connect(presence);
       presence.connect(lp);
       lp.connect(analyser);
 
       this.stream = stream;
       this.sourceNode = source;
+      this.preAmpGainNode = preAmp;
       this.hpFilter = hp;
       this.presenceFilter = presence;
       this.lpFilter = lp;
@@ -465,27 +721,53 @@ export class RealtimeVocalAnalyzer {
     const targetLevel = Math.max(0, Math.min(100, Math.round(((db + 52) / 42) * 100)));
     this.liveLevel = Math.round(this.liveLevel * 0.45 + targetLevel * 0.55);
 
-    // Update adaptive room noise floor during unvoiced/quiet frames
+    const isBtSpeakerMic = this.captureProfile === 'bt_speaker_mic';
+
+    // Compensate initial Bluetooth audio/mic wireless delay before counting song elapsed window
+    let effectiveDt = dt;
+    if (!this.paused && this.btLatencyRemainingSec > 0) {
+      if (effectiveDt <= this.btLatencyRemainingSec) {
+        this.btLatencyRemainingSec -= effectiveDt;
+        effectiveDt = 0;
+      } else {
+        effectiveDt -= this.btLatencyRemainingSec;
+        this.btLatencyRemainingSec = 0;
+      }
+    }
+
+    // Update adaptive room noise floor during unvoiced/quiet frames.
+    // In bt_speaker_mic mode, resist upward creep from continuous backing music bleed!
     const isHumanPitchRange = pitchHz >= 75 && pitchHz <= 1100;
-    const looksQuietOrNoise = rms < this.noiseFloorRms * 1.45 || clarity < 0.45;
+    const quietClarityCutoff = isBtSpeakerMic ? 0.38 : 0.45;
+    const looksQuietOrNoise =
+      rms < this.noiseFloorRms * (isBtSpeakerMic ? 1.3 : 1.45) ||
+      clarity < quietClarityCutoff;
     if (looksQuietOrNoise) {
-      const alpha = rms < this.noiseFloorRms ? 0.14 : 0.015;
+      const alpha = rms < this.noiseFloorRms ? 0.14 : isBtSpeakerMic ? 0.004 : 0.015;
+      const maxFloor = isBtSpeakerMic ? 0.022 : 0.035;
       this.noiseFloorRms = Math.max(
-        0.002,
-        Math.min(0.035, this.noiseFloorRms * (1 - alpha) + rms * alpha)
+        0.0018,
+        Math.min(maxFloor, this.noiseFloorRms * (1 - alpha) + rms * alpha)
       );
     }
 
-    // Voiced Human Singing Gate: above adaptive noise floor + clear harmonic pitch + non-flat spectrum
-    const snrRatio = rms / Math.max(0.002, this.noiseFloorRms);
+    // Voiced Human Singing Gate:
+    // Tuned in bt_speaker_mic mode to tolerate built-in speaker hardware echo/reverb + Bluetooth mSBC codec
+    const snrRatio = rms / Math.max(0.0018, this.noiseFloorRms);
+    const minClarity = isBtSpeakerMic ? 0.53 : 0.68;
+    const minSnr = isBtSpeakerMic ? 1.48 : 1.8;
+    const minRms = isBtSpeakerMic ? 0.0028 : 0.0038;
+    const maxFlatness = isBtSpeakerMic ? 0.58 : 0.45;
+
     const isVoiced =
       isHumanPitchRange &&
-      clarity >= 0.7 &&
-      snrRatio >= 1.85 &&
-      rms >= 0.004 &&
-      flatness < 0.44;
+      clarity >= minClarity &&
+      snrRatio >= minSnr &&
+      rms >= minRms &&
+      flatness < maxFlatness;
 
     if (isVoiced) {
+      this.unvoicedGraceSec = 0;
       const rawMidi = 69 + 12 * Math.log2(pitchHz / 440);
       this.recentMidiWindow.push(rawMidi);
       if (this.recentMidiWindow.length > 5) {
@@ -498,10 +780,12 @@ export class RealtimeVocalAnalyzer {
       this.livePitchHz = Math.round(pitchHz * 10) / 10;
       this.liveNote = midiToNoteName(nearestMidi);
       this.liveClarity = Number(clarity.toFixed(2));
-      this.liveInTune = centsOff <= 28 && clarity >= 0.78;
+      this.liveInTune =
+        centsOff <= (isBtSpeakerMic ? 32 : 28) &&
+        clarity >= (isBtSpeakerMic ? 0.62 : 0.76);
 
       if (!this.paused) {
-        this.elapsedSec += dt;
+        this.elapsedSec += effectiveDt;
         this.voicedSec += dt;
         this.voicedFrameCount++;
 
@@ -514,11 +798,16 @@ export class RealtimeVocalAnalyzer {
           this.sustainedVoicedSec += dt;
         }
 
-        // Semitone intonation quality (vibrato-tolerant: <= 14 cents = 100%, 50 cents = 38%)
+        // Semitone intonation quality (echo-compensated in bt_speaker_mic mode)
         const centScore =
-          centsOff <= 14 ? 100 : Math.max(38, 100 - ((centsOff - 14) / 36) * 62);
-        const clarityScore = Math.max(40, Math.min(100, ((clarity - 0.68) / 0.28) * 100));
-        const frameQuality = centScore * 0.62 + clarityScore * 0.38;
+          centsOff <= 15 ? 100 : Math.max(38, 100 - ((centsOff - 15) / 35) * 62);
+        const clarityFloor = isBtSpeakerMic ? 0.5 : 0.66;
+        const claritySpan = isBtSpeakerMic ? 0.34 : 0.28;
+        const clarityScore = Math.max(
+          42,
+          Math.min(100, ((clarity - clarityFloor) / claritySpan) * 100)
+        );
+        const frameQuality = centScore * 0.64 + clarityScore * 0.36;
 
         const weight = Math.min(2.0, 0.6 + clarity);
         this.pitchFrameQualitySum += frameQuality * weight;
@@ -553,16 +842,21 @@ export class RealtimeVocalAnalyzer {
         this.snrDbSum += snrDb;
       }
     } else {
-      this.livePitchHz = null;
-      this.liveNote = null;
-      this.liveClarity = 0;
-      this.liveInTune = false;
-      this.currentPhraseSec = 0;
-      if (this.recentMidiWindow.length > 0) {
-        this.recentMidiWindow.shift();
+      this.unvoicedGraceSec += dt;
+      // Bridge micro Bluetooth packet jitter / speaker echo tail (<165ms) without snapping sustained phrase flow
+      const graceLimit = isBtSpeakerMic ? 0.165 : 0.06;
+      if (this.unvoicedGraceSec > graceLimit) {
+        this.livePitchHz = null;
+        this.liveNote = null;
+        this.liveClarity = 0;
+        this.liveInTune = false;
+        this.currentPhraseSec = 0;
+        if (this.recentMidiWindow.length > 0) {
+          this.recentMidiWindow.shift();
+        }
       }
       if (!this.paused) {
-        this.elapsedSec += dt;
+        this.elapsedSec += effectiveDt;
       }
     }
 
@@ -672,6 +966,14 @@ export class RealtimeVocalAnalyzer {
   }
 
   private stopStreamOnly(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.trackEndedCleanup) {
+      this.trackEndedCleanup();
+      this.trackEndedCleanup = null;
+    }
     if (this.sourceNode) {
       try {
         this.sourceNode.disconnect();
@@ -685,9 +987,11 @@ export class RealtimeVocalAnalyzer {
       this.stream = null;
     }
     this.analyser = null;
+    this.preAmpGainNode = null;
     this.hpFilter = null;
     this.presenceFilter = null;
     this.lpFilter = null;
+    this.activeResolvedDeviceId = '';
     this.micConnected = false;
   }
 
@@ -696,6 +1000,7 @@ export class RealtimeVocalAnalyzer {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
+    this.activeQueueId = '';
     this.muted = false;
     this.stopStreamOnly();
     this.liveLevel = 0;

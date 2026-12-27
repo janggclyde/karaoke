@@ -9,6 +9,7 @@ import QRCode from 'qrcode';
 import { generate as generateSelfSigned } from 'selfsigned';
 import { Server as SocketIOServer } from 'socket.io';
 import type {
+  AudioInputDeviceInfo,
   MicMode,
   SongCategory,
   SoundboardClip,
@@ -70,8 +71,22 @@ startFolderWatchers(
   () => engine.refreshBackgrounds()
 );
 
-// === Static Public Audio (Voiceover WAVs) ===
+// === Static Public Assets (Voiceover WAVs & PWA Manifest / Icons / Service Worker) ===
 app.use('/audio', express.static(path.join(ROOT_DIR, 'public', 'audio')));
+app.use('/icons', express.static(path.join(ROOT_DIR, 'public', 'icons')));
+app.get('/manifest.webmanifest', (_req, res) => {
+  res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+  res.sendFile(path.join(ROOT_DIR, 'public', 'manifest.webmanifest'));
+});
+app.get('/sw.js', (_req, res) => {
+  res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Service-Worker-Allowed', '/');
+  res.sendFile(path.join(ROOT_DIR, 'public', 'sw.js'));
+});
+app.get('/favicon.svg', (_req, res) => {
+  res.sendFile(path.join(ROOT_DIR, 'public', 'favicon.svg'));
+});
 
 // === Local Video & Background Streaming ===
 app.get('/media/{*filepath}', (req, res) => {
@@ -354,6 +369,15 @@ io.on('connection', (socket) => {
   );
 
   // TV player & real-time vocal microphone telemetry events
+  socket.on(
+    'tv:mic-devices',
+    (payload: { devices?: AudioInputDeviceInfo[]; selectedDeviceId?: string }) => {
+      if (Array.isArray(payload?.devices)) {
+        engine.updateTvMicDevices(payload.devices);
+      }
+    }
+  );
+
   socket.on('tv:mic-telemetry', (payload: VocalTelemetry) => {
     if (payload?.queueId) {
       engine.updateMicTelemetry(payload);
@@ -419,6 +443,18 @@ io.on('connection', (socket) => {
   socket.on('host:toggle-mic-scoring', () => engine.toggleMicScoring());
   socket.on('host:set-mic-mode', (payload: { mode: MicMode }) => {
     if (payload?.mode) engine.setMicMode(payload.mode);
+  });
+  socket.on('host:select-tv-mic', (payload: { deviceId?: string }) => {
+    engine.selectTvMicDevice(typeof payload?.deviceId === 'string' ? payload.deviceId : '');
+  });
+  socket.on('host:set-tv-mic-gain', (payload: { gain?: number }) => {
+    if (typeof payload?.gain === 'number') engine.setTvMicGain(payload.gain);
+  });
+  socket.on('host:set-bt-latency', (payload: { latencyMs?: number }) => {
+    if (typeof payload?.latencyMs === 'number') engine.setBtLatencyMs(payload.latencyMs);
+  });
+  socket.on('host:toggle-tv-mic-test', (payload?: { enabled?: boolean }) => {
+    engine.setTvMicTesting(payload?.enabled);
   });
   socket.on('host:set-mic-volume', (payload: { volume: number }) => {
     if (typeof payload?.volume === 'number') engine.setMicVolume(payload.volume);

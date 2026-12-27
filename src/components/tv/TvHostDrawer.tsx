@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   ArrowUpToLine,
+  Bluetooth,
   ExternalLink,
   Hand,
   Maximize,
@@ -214,6 +215,7 @@ export function TvHostDrawer({
                 {(
                   [
                     ['off', 'OFF (Classic)'],
+                    ['bt_speaker_mic', '🔵 BT Speaker + Mic'],
                     ['tv_mic', 'TV / PC Mic'],
                     ['phone_score', 'Phone: Score'],
                     ['phone_amp', 'Phone: Live + Score'],
@@ -225,8 +227,12 @@ export function TvHostDrawer({
                       key={mode}
                       onClick={() => socket.emit('host:set-mic-mode', { mode })}
                       className={`px-2 py-1.5 rounded-lg border transition-all ${
+                        mode === 'bt_speaker_mic' ? 'col-span-2 ' : ''
+                      }${
                         active
-                          ? 'bg-lime-500/25 border-lime-400 text-lime-200'
+                          ? mode === 'bt_speaker_mic'
+                            ? 'bg-blue-500/25 border-blue-400 text-blue-100'
+                            : 'bg-lime-500/25 border-lime-400 text-lime-200'
                           : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
                       }`}
                     >
@@ -305,27 +311,112 @@ export function TvHostDrawer({
                   </div>
                 )}
 
-              {state.micMode === 'tv_mic' && micDevices.length > 0 && (
-                <div className="pt-1.5 border-t border-slate-800 space-y-1">
-                  <label className="block text-[10px] font-osd tracking-wider text-cyan-300 uppercase">
-                    TV / PC Hardware Mic Input
-                  </label>
-                  <select
-                    value={selectedMicId}
-                    onChange={(e) => {
-                      const id = e.target.value;
-                      setSelectedMicId(id);
-                      void vocalAnalyzer.selectDevice(id);
-                    }}
-                    className="w-full px-2 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white outline-none focus:border-yellow-400"
-                  >
-                    <option value="">System Default Microphone</option>
-                    {micDevices.map((d) => (
-                      <option key={d.deviceId} value={d.deviceId}>
-                        {d.label}
+              {(state.micMode === 'tv_mic' || state.micMode === 'bt_speaker_mic') && (
+                <div className="pt-1.5 border-t border-slate-800 space-y-2">
+                  <div className="space-y-1">
+                    <label className="text-[10px] font-osd tracking-wider text-cyan-300 uppercase flex items-center gap-1">
+                      {state.micMode === 'bt_speaker_mic' && (
+                        <Bluetooth className="w-3 h-3 text-blue-300" />
+                      )}
+                      {state.micMode === 'bt_speaker_mic'
+                        ? 'Bluetooth Speaker / PC Mic Input'
+                        : 'TV / PC Hardware Mic Input'}
+                    </label>
+                    <select
+                      value={state.selectedTvMicId ?? selectedMicId}
+                      onChange={(e) => {
+                        const id = e.target.value;
+                        setSelectedMicId(id);
+                        void vocalAnalyzer.selectDevice(id);
+                        socket.emit('host:select-tv-mic', { deviceId: id });
+                      }}
+                      className="w-full px-2 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white outline-none focus:border-yellow-400"
+                    >
+                      <option value="">
+                        {state.micMode === 'bt_speaker_mic'
+                          ? '🔵 Auto-Sync Bluetooth Speaker Mic'
+                          : 'System Default Microphone'}
                       </option>
-                    ))}
-                  </select>
+                      {(state.tvMicDevices && state.tvMicDevices.length > 0
+                        ? state.tvMicDevices
+                        : micDevices
+                      ).map((d) => (
+                        <option key={d.deviceId} value={d.deviceId}>
+                          {d.isBluetooth ? `🔵 [BT] ${d.label}` : d.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[10px] font-osd text-lime-300">
+                      <span>MIC GAIN BOOST</span>
+                      <span className="font-lcd text-yellow-300">{state.tvMicGain ?? 150}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={50}
+                      max={300}
+                      step={5}
+                      value={state.tvMicGain ?? 150}
+                      onChange={(e) =>
+                        socket.emit('host:set-tv-mic-gain', { gain: Number(e.target.value) })
+                      }
+                      className="w-full accent-lime-400"
+                    />
+                  </div>
+
+                  {state.micMode === 'bt_speaker_mic' && (
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[10px] font-osd text-cyan-300">
+                        <span>BT SYNC OFFSET</span>
+                        <span className="font-lcd text-yellow-300">
+                          {state.btLatencyMs ?? 140}ms
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={400}
+                        step={10}
+                        value={state.btLatencyMs ?? 140}
+                        onChange={(e) =>
+                          socket.emit('host:set-bt-latency', {
+                            latencyMs: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-cyan-400"
+                      />
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-1.5 text-[10px] font-osd font-bold">
+                    <button
+                      onClick={() => {
+                        void vocalAnalyzer.listDevices().then((devs) => {
+                          setMicDevices(devs);
+                          socket.emit('tv:mic-devices', { devices: devs });
+                        });
+                        socket.emit('host:resync-mic');
+                      }}
+                      className="py-1.5 px-2 rounded-lg border bg-slate-950 border-slate-800 hover:border-blue-400/60 text-blue-200 flex items-center justify-center gap-1"
+                    >
+                      <RefreshCw className="w-3 h-3" /> Sync BT Mic
+                    </button>
+                    {state.phase === 'idle' && (
+                      <button
+                        onClick={() => socket.emit('host:toggle-tv-mic-test')}
+                        className={`py-1.5 px-2 rounded-lg border flex items-center justify-center gap-1 ${
+                          state.tvMicTesting
+                            ? 'bg-lime-400 border-lime-300 text-slate-950'
+                            : 'bg-slate-950 border-slate-800 hover:border-lime-400/60 text-lime-200'
+                        }`}
+                      >
+                        <Mic className="w-3 h-3" />
+                        {state.tvMicTesting ? 'Stop Test' : 'Test Mic'}
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
             </div>

@@ -3,7 +3,7 @@
   "outputDirectory": "dist",
   "rewrites": [
     {
-      "source": "/((?!api/|audio/|assets/|catalog\\.json).*)",
+      "source": "/((?!api/|audio/|assets/|icons/|catalog\\.json|manifest\\.webmanifest|sw\\.js|favicon\\.svg).*)",
       "destination": "/index.html"
     }
   ]
