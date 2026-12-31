@@ -18,7 +18,7 @@ export function HomePage() {
   const remotePath =
     cloudMode && roomCode ? `/remote?room=${encodeURIComponent(roomCode)}` : '/remote';
 
-  const totalLabel = state ? state.totalSongs.toLocaleString() : '31,204';
+  const totalLabel = state ? state.totalSongs.toLocaleString() : '32,204';
 
   return (
     <div className="min-h-screen classic-scenic-bg flex items-center justify-center p-6 relative overflow-hidden">

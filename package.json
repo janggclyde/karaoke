@@ -12,6 +12,7 @@
     "harvest:10k": "tsx scripts/harvest-10k.ts",
     "harvest:2000s": "tsx scripts/harvest-2000s-modern.ts",
     "harvest:5k": "tsx scripts/harvest-5k-balanced.ts",
+    "harvest:1k-2000s": "tsx scripts/harvest-1k-2000s.ts",
     "revisit-videos": "tsx scripts/revisit-videos.ts",
     "export-catalog": "tsx scripts/export-catalog.ts",
     "gen-voice": "powershell -ExecutionPolicy Bypass -File scripts/generate-voiceover.ps1",
