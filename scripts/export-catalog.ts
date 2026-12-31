@@ -35,6 +35,7 @@ fs.writeFileSync(
   outPath,
   JSON.stringify({
     version: 1,
+    sorted: 'alpha',
     total: rows.length,
     categories: CATEGORIES,
     categoryCounts,

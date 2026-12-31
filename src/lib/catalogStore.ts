@@ -1,8 +1,10 @@
+import { sortSongsAlphabetically } from '../../shared/songSort';
 import type { Song, SongCategory } from '../../shared/types';
 import { SONG_CATEGORIES } from '../../shared/types';
 
 interface StaticCatalogJson {
   version: number;
+  sorted?: 'alpha';
   total: number;
   categories: SongCategory[];
   rows: Array<[number, string, string, string, number, string, number]>;
@@ -55,7 +57,7 @@ export async function loadStaticBaseCatalog(): Promise<Song[]> {
   const data = (await res.json()) as StaticCatalogJson;
   const cats = data.categories ?? SONG_CATEGORIES;
 
-  baseCatalogCache = data.rows.map((r) => ({
+  const decoded: Song[] = data.rows.map((r) => ({
     id: r[0],
     code: r[1],
     title: r[2],
@@ -67,6 +69,7 @@ export async function loadStaticBaseCatalog(): Promise<Song[]> {
     durationSec: r[6] ?? 210,
     playCount: 0,
   }));
+  baseCatalogCache = data.sorted === 'alpha' ? decoded : sortSongsAlphabetically(decoded);
   return baseCatalogCache;
 }
 
@@ -88,34 +91,40 @@ export function applyCatalogOverlay(
     merged.push(patch ? { ...custom, ...patch } : custom);
   }
 
-  merged.sort((a, b) => Number(a.code) - Number(b.code));
+  const hasMutations =
+    overlay.added.length > 0 || Object.keys(overlay.edited).length > 0;
+  const sorted = hasMutations ? sortSongsAlphabetically(merged) : merged;
 
-  const categoryCounts: Record<string, number> = { All: merged.length };
+  const categoryCounts: Record<string, number> = { All: sorted.length };
   for (const c of SONG_CATEGORIES) categoryCounts[c] = 0;
-  for (const s of merged) {
+  for (const s of sorted) {
     categoryCounts[s.category] = (categoryCounts[s.category] ?? 0) + 1;
   }
 
-  return { songs: merged, categoryCounts };
+  return { songs: sorted, categoryCounts };
 }
 
 export function pickMarqueeSongs(songs: Song[], count = 30): Song[] {
   if (songs.length <= count) return songs;
   const picked: Song[] = [];
-  const used = new Set<number>();
-  const topPool = Math.min(120, songs.length);
-  while (picked.length < Math.min(16, count) && used.size < topPool) {
-    const idx = Math.floor(Math.random() * topPool);
-    if (!used.has(idx)) {
-      used.add(idx);
-      picked.push(songs[idx]);
+  const usedIds = new Set<number>();
+  const signaturePool = songs.filter((s) => {
+    const n = Number(s.code);
+    return n >= 10001 && n <= 10150;
+  });
+  const topTarget = Math.min(16, count, signaturePool.length);
+  while (picked.length < topTarget) {
+    const s = signaturePool[Math.floor(Math.random() * signaturePool.length)];
+    if (!usedIds.has(s.id)) {
+      usedIds.add(s.id);
+      picked.push(s);
     }
   }
-  while (picked.length < count && used.size < songs.length) {
-    const idx = Math.floor(Math.random() * songs.length);
-    if (!used.has(idx)) {
-      used.add(idx);
-      picked.push(songs[idx]);
+  while (picked.length < count && usedIds.size < songs.length) {
+    const s = songs[Math.floor(Math.random() * songs.length)];
+    if (!usedIds.has(s.id)) {
+      usedIds.add(s.id);
+      picked.push(s);
     }
   }
   return picked;

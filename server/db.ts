@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { getSongInitialLetter, sortSongsAlphabetically } from '../shared/songSort.js';
 import type {
   HallOfFameEntry,
   Song,
@@ -185,9 +186,9 @@ export function getAllSongsCached(): { songs: Song[]; categoryCounts: Record<str
   }
   const db = getDb();
   const rows = db
-    .prepare(`SELECT * FROM songs ORDER BY CAST(code AS INTEGER) ASC`)
+    .prepare(`SELECT * FROM songs`)
     .all() as Record<string, unknown>[];
-  const songs = rows.map(rowToSong);
+  const songs = sortSongsAlphabetically(rows.map(rowToSong));
 
   const counts: Record<string, number> = { All: songs.length };
   for (const cat of SONG_CATEGORIES) counts[cat] = 0;
@@ -226,9 +227,9 @@ export function searchSongs(params: {
 
   if (letter && letter !== 'ALL') {
     if (letter === '#') {
-      filtered = filtered.filter((s) => !/^[A-Z]/i.test(s.title));
+      filtered = filtered.filter((s) => getSongInitialLetter(s.title) === '#');
     } else {
-      filtered = filtered.filter((s) => s.title.toUpperCase().startsWith(letter));
+      filtered = filtered.filter((s) => getSongInitialLetter(s.title) === letter);
     }
   }
 
@@ -448,22 +449,26 @@ export function setSetting(key: string, value: string): void {
 export function getRandomMarqueeSongs(count = 25): Song[] {
   const { songs } = getAllSongsCached();
   if (songs.length <= count) return songs;
-  // Prioritize OPM Classics and top classics (first 150) mixed with random picks
+  // Prioritize signature OPM Classics (10001-10150) mixed with random picks across the A-Z catalog
   const picked: Song[] = [];
-  const used = new Set<number>();
-  const topPool = Math.min(120, songs.length);
-  while (picked.length < Math.min(15, count) && used.size < topPool) {
-    const idx = Math.floor(Math.random() * topPool);
-    if (!used.has(idx)) {
-      used.add(idx);
-      picked.push(songs[idx]);
+  const usedIds = new Set<number>();
+  const signaturePool = songs.filter((s) => {
+    const n = Number(s.code);
+    return n >= 10001 && n <= 10150;
+  });
+  const topTarget = Math.min(15, count, signaturePool.length);
+  while (picked.length < topTarget) {
+    const s = signaturePool[Math.floor(Math.random() * signaturePool.length)];
+    if (!usedIds.has(s.id)) {
+      usedIds.add(s.id);
+      picked.push(s);
     }
   }
-  while (picked.length < count && used.size < songs.length) {
-    const idx = Math.floor(Math.random() * songs.length);
-    if (!used.has(idx)) {
-      used.add(idx);
-      picked.push(songs[idx]);
+  while (picked.length < count && usedIds.size < songs.length) {
+    const s = songs[Math.floor(Math.random() * songs.length)];
+    if (!usedIds.has(s.id)) {
+      usedIds.add(s.id);
+      picked.push(s);
     }
   }
   return picked;
